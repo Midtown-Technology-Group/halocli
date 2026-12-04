@@ -174,7 +174,7 @@ jobs:
   sonar:
     needs: coverage
     if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
-    uses: Midtown-Technology-Group/engineering-workflows/.github/workflows/sonar.yml@bc3b6f7099177c00ac728d6d32d83fc8dcf76d84
+    uses: Midtown-Technology-Group/engineering-workflows/.github/workflows/sonar.yml@6f8609df06623dabd3ae4bdf31357f33267ecb7c
     with:
       project-key: Midtown-Technology-Group_halocli
       organization: midtown-technology-group
