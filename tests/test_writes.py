@@ -229,6 +229,35 @@ def test_extra_keys_warn_in_preview_without_blocking() -> None:
     assert preview_payload(tickets, payload) == {"summary": "hi", "totally_unknown_field": 123}
 
 
+def test_standard_ticket_payload_has_no_write_shape_warnings() -> None:
+    """A normal internal ticket should not warn about its own standard fields."""
+    tickets = get_resource("tickets")
+    payload = {
+        "summary": "Finish the internal ticket recipe",
+        "details": "Document the verified values and read the record back.",
+        "client_id": 12,
+        "site_id": 28,
+        "user_id": 748,
+        "tickettype_id": 3,
+        "team_id": 13,
+        "team": "Administration",
+        "agent_id": 1,
+        "category_1": "Internal>Internal Work",
+        "categoryid_1": 356,
+        "status_id": 1,
+        "priority_id": 4,
+        "source": 3,
+        "excludefromsla": True,
+        "sla_id": 1,
+    }
+
+    warnings = collect_warnings(tickets, payload)
+    field_warnings = [warning for warning in warnings if "write shape" in warning]
+    assert field_warnings == []
+    # The audit warning for a direct status write must survive the wider shape.
+    assert any("status_id changes the ticket status" in warning for warning in warnings)
+
+
 def test_preview_orders_declared_fields_first_then_extras_in_insertion_order() -> None:
     tickets = get_resource("tickets")
     payload = {"zzz_extra": 1, "summary": "hi", "client_id": 7, "aaa_extra": 2}

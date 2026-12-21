@@ -52,6 +52,9 @@ class FakeClient:
 
 
 def _healthy_tasks() -> dict:
+    # The CLI uses the wall clock, so a healthy scheduler fixture must be
+    # recent relative to now, not relative to the frozen NOW used elsewhere.
+    now = datetime.now(timezone.utc).isoformat()
     return {
         "automations": [],
         "bulkemails": [],
@@ -60,8 +63,8 @@ def _healthy_tasks() -> dict:
         "outgoings": [],
         "scheduleoccurences": [],
         "schedules": [],
-        "lastdailytaskrun": _iso(),
-        "timestamp": _iso(),
+        "lastdailytaskrun": now,
+        "timestamp": now,
     }
 
 

@@ -191,7 +191,36 @@ RESOURCES: tuple[HaloResource, ...] = (
         required_create_fields=("summary",),
         required_update_fields=("id",),
         supports_delete=True,
-        write_preview_fields=("id", "summary", "client_id", "status_id", "priority_id"),
+        # Declare the standard ticket write shape so a normal create or update
+        # previews without "not part of the write shape" noise. Extras still
+        # warn and are forwarded untouched.
+        write_preview_fields=(
+            "id",
+            "summary",
+            "details",
+            "details_html",
+            "client_id",
+            "site_id",
+            "user_id",
+            "tickettype_id",
+            "team_id",
+            "team",
+            "agent_id",
+            "category_1",
+            "categoryid_1",
+            "category_2",
+            "categoryid_2",
+            "category_3",
+            "categoryid_3",
+            "category_4",
+            "categoryid_4",
+            "status_id",
+            "priority_id",
+            "source",
+            "excludefromsla",
+            "sla_id",
+            "parent_id",
+        ),
         operations=(
             ResourceOperation(
                 "create-object",
