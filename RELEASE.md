@@ -77,7 +77,18 @@ limits — the release workflows declare no `timeout-minutes` of their own):
 | Winget-releaser PR appearance | 3600s | 15s |
 | MSI dispatch run | 900s | 10s outer / 20s inner |
 | Winget PR checks | 1800s | 20s |
+| Release asset download (404 only) | 180s | 10s |
 | Feed serving the version | 10 attempts | 10s (+30s request timeout) |
+
+These waits can add up to more than two hours, which is longer than some shells
+allow a command to run. Agent harnesses are the usual case: Claude Code, as of
+2026-12, stops foreground commands after 10 minutes at most, and background
+commands after 30 minutes by default and 2 hours at most unless
+`BASH_MAX_TIMEOUT_MS` is raised. Run the script from an ordinary terminal or a
+scheduled task, or as a background command with the longest timeout available.
+If it is cut off before the winget PR merges, rerun it with the same arguments
+to resume. After that merge, use `--verify-existing` instead: it checks the
+published asset, manifest and feed, but does not finish the local `pipx` install.
 
 Offline regression coverage lives in `tests/test_release.py`: timestamped
 wait output, tag/push reuse vs. mismatch aborts, MSI skip-on-resume, and the

@@ -138,6 +138,9 @@ class HaloResource:
     required_create_fields: tuple[str, ...] = ()
     required_update_fields: tuple[str, ...] = ()
     supports_delete: bool = False
+    # Query parameters Halo demands on DELETE beyond the id in the path. The spec
+    # does not document them, so each entry comes from live evidence.
+    required_delete_params: tuple[str, ...] = ()
     # Fields shown in a dry-run preview; when empty, defaults to id + required fields.
     write_preview_fields: tuple[str, ...] = ()
     # First-class commands for nested endpoints (see ResourceOperation).
@@ -530,13 +533,13 @@ RESOURCES: tuple[HaloResource, ...] = (
         # the ticket (impact3->2, urgency3->1, priority4->2 verified; safety flags
         # sendemail=false/sendsms=false/dont_do_rules=true keep it contained).
         # DELETE requires a ticket_id QUERY param ("ticket_id must be included when
-        # deleting an Action") which the generic delete path cannot send yet - the
-        # delete leg400s until delete-params support exists (issue #73).
+        # deleting an Action"), declared below as required_delete_params.
         create_endpoint=_EP_Actions,
         update_endpoint=_EP_Actions,
         required_create_fields=("ticket_id", "note", "outcome_id"),
         required_update_fields=("id",),
         supports_delete=True,
+        required_delete_params=("ticket_id",),
         write_preview_fields=("id", "ticket_id", "note", "outcome_id", "outcome", "hiddenfromuser"),
     ),
     HaloResource(

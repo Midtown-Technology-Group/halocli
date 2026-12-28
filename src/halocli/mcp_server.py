@@ -482,7 +482,7 @@ def _operation_entry(operation: ResourceOperation) -> dict[str, Any]:
 
 
 def _resource_entry(resource: HaloResource) -> dict[str, Any]:
-    return {
+    entry: dict[str, Any] = {
         "name": resource.name,
         "endpoint": resource.endpoint,
         "aliases": list(resource.aliases),
@@ -493,6 +493,9 @@ def _resource_entry(resource: HaloResource) -> dict[str, Any]:
         # empty for resources that have none.
         "operations": [_operation_entry(op) for op in resource.operations],
     }
+    if resource.required_delete_params:
+        entry["required_delete_params"] = list(resource.required_delete_params)
+    return entry
 
 
 def _op_specific_segments(resource: HaloResource, operation: ResourceOperation) -> list[str]:

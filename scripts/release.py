@@ -176,6 +176,31 @@ def sha256_file(path: Path) -> str:
     return h.hexdigest().upper()
 
 
+def download_asset(url: str, dest: Path, *, timeout_s: int = 180, retry_s: int = 10) -> None:
+    """Download a release asset, waiting out the 404s of a just-uploaded file.
+
+    GitHub's download host can answer 404 for a short while after the upload
+    succeeded (observed on 1.22.0, seconds after the MSI workflow finished).
+    Only 404 is retried; any other status aborts at once.
+    """
+    import urllib.error
+    import urllib.request
+
+    started = time.time()
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    log(f"downloading {url}")
+    while True:
+        try:
+            urllib.request.urlretrieve(url, dest)
+            return
+        except urllib.error.HTTPError as exc:
+            # Stop when the next attempt would start after the budget is spent.
+            if exc.code != 404 or time.time() - started + retry_s > timeout_s:
+                raise SystemExit(f"could not download {url}: HTTP {exc.code}") from exc
+        log(f"asset not downloadable yet (HTTP 404, {_elapsed(started)})")
+        time.sleep(retry_s)
+
+
 def product_code(msi: Path) -> str:
     out = run(
         [
@@ -235,13 +260,8 @@ def local_gates() -> None:
 
 def verify_release_assets(version: str) -> tuple[str, str]:
     """Download the release MSI; return (sha256, productcode) - the known goods."""
-    import urllib.request
-
     msi = WORK_DIR / f"release-{version}.msi"
-    msi.parent.mkdir(parents=True, exist_ok=True)
-    url = f"{RELEASE_URL}/v{version}/halocli.msi"
-    log(f"downloading {url}")
-    urllib.request.urlretrieve(url, msi)
+    download_asset(f"{RELEASE_URL}/v{version}/halocli.msi", msi)
     digest = sha256_file(msi)
     code = product_code(msi)
     log(f"release MSI: sha256={digest} productcode={code}")
@@ -409,13 +429,8 @@ def merge_winget_and_verify_feed(version: str) -> None:
 
 
 def pipx_install(version: str) -> None:
-    import urllib.request
-
     wheel = Path(WORK_DIR / f"halocli-{version}-py3-none-any.whl")
-    wheel.parent.mkdir(parents=True, exist_ok=True)
-    urllib.request.urlretrieve(
-        f"{RELEASE_URL}/v{version}/halocli-{version}-py3-none-any.whl", wheel
-    )
+    download_asset(f"{RELEASE_URL}/v{version}/halocli-{version}-py3-none-any.whl", wheel)
     run(["pipx", "uninstall", "halocli"])
     run(["pipx", "install", str(wheel)])
     run(["pipx", "runpip", "halocli", "install", "fastapi>=0.111.0", "uvicorn>=0.30.0"])
