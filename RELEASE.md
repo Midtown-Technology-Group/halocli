@@ -86,7 +86,9 @@ allow a command to run. Agent harnesses are the usual case: Claude Code, as of
 commands after 30 minutes by default and 2 hours at most unless
 `BASH_MAX_TIMEOUT_MS` is raised. Run the script from an ordinary terminal or a
 scheduled task, or as a background command with the longest timeout available.
-If it is cut off, rerun it with the same arguments to resume.
+If it is cut off before the winget PR merges, rerun it with the same arguments
+to resume. After that merge, use `--verify-existing` instead: it checks the
+published asset, manifest and feed, but does not finish the local `pipx` install.
 
 Offline regression coverage lives in `tests/test_release.py`: timestamped
 wait output, tag/push reuse vs. mismatch aborts, MSI skip-on-resume, and the

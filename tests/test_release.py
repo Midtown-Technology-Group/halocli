@@ -670,9 +670,12 @@ def test_download_waits_out_a_404_after_upload(
 def test_download_gives_up_on_a_persistent_404(
     clock: FakeClock, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
-    _downloads(monkeypatch, [404] * 100)
+    """No attempt starts after the budget: 0s, 10s and 20s fit in 25s; 30s does not."""
+    clock.step = 10
+    seen = _downloads(monkeypatch, [404] * 100)
     with pytest.raises(SystemExit, match="HTTP 404"):
-        rel.download_asset("https://example.test/a.msi", tmp_path / "a.msi", timeout_s=20)
+        rel.download_asset("https://example.test/a.msi", tmp_path / "a.msi", timeout_s=25)
+    assert len(seen) == 3
 
 
 def test_download_does_not_retry_other_errors(

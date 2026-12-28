@@ -176,7 +176,7 @@ def sha256_file(path: Path) -> str:
     return h.hexdigest().upper()
 
 
-def download_asset(url: str, dest: Path, *, timeout_s: int = 180) -> None:
+def download_asset(url: str, dest: Path, *, timeout_s: int = 180, retry_s: int = 10) -> None:
     """Download a release asset, waiting out the 404s of a just-uploaded file.
 
     GitHub's download host can answer 404 for a short while after the upload
@@ -194,10 +194,11 @@ def download_asset(url: str, dest: Path, *, timeout_s: int = 180) -> None:
             urllib.request.urlretrieve(url, dest)
             return
         except urllib.error.HTTPError as exc:
-            if exc.code != 404 or time.time() - started >= timeout_s:
+            # Stop when the next attempt would start after the budget is spent.
+            if exc.code != 404 or time.time() - started + retry_s > timeout_s:
                 raise SystemExit(f"could not download {url}: HTTP {exc.code}") from exc
         log(f"asset not downloadable yet (HTTP 404, {_elapsed(started)})")
-        time.sleep(10)
+        time.sleep(retry_s)
 
 
 def product_code(msi: Path) -> str:
