@@ -84,13 +84,21 @@ def gh(args: list[str], *, cwd: Path | None = None) -> str:
 
 
 def wait_workflow(
-    workflow: str, branch: str, *, timeout_s: int = 1800, cwd: Path | None = None
+    workflow: str,
+    branch: str,
+    *,
+    commit: str | None = None,
+    timeout_s: int = 1800,
+    cwd: Path | None = None,
 ) -> str:
     """Poll until the newest matching workflow run completes; return conclusion.
 
     Already-completed runs return at once, so re-running after an interruption
-    resumes the wait instead of starting new work.
+    resumes the wait instead of starting new work. On a branch that outlives one
+    release, pass `commit`: otherwise the previous push's completed run answers
+    before this push's run has appeared.
     """
+    commit_filter = ["--commit", commit] if commit else []
     started = time.time()
     deadline = started + timeout_s
     run_id = None
@@ -104,6 +112,7 @@ def wait_workflow(
                 workflow,
                 "--branch",
                 branch,
+                *commit_filter,
                 "--limit",
                 "1",
                 "--json",
@@ -405,9 +414,18 @@ def merge_winget_and_verify_feed(version: str) -> None:
     prs = [p for p in json.loads(out) if f"Update halocli to {version}" in p["title"]]
     if not prs:
         raise SystemExit("winget PR vanished before merge")
-    gh(["pr", "merge", str(prs[0]["number"]), "--merge"], cwd=WINGET)
-    log(f"merged winget PR #{prs[0]['number']}")
-    conclusion = wait_workflow("deploy-feed.yml", "main", cwd=WINGET)
+    number = str(prs[0]["number"])
+    gh(["pr", "merge", number, "--merge"], cwd=WINGET)
+    log(f"merged winget PR #{number}")
+    merge_sha = gh(
+        ["pr", "view", number, "--json", "mergeCommit", "--jq", ".mergeCommit.oid"], cwd=WINGET
+    )
+    if not re.fullmatch(r"[0-9a-f]{40}", merge_sha):
+        raise SystemExit(
+            f"winget PR #{number} merged but its merge commit is unreadable ({merge_sha!r}); "
+            "check the feed deployment, then use --verify-existing"
+        )
+    conclusion = wait_workflow("deploy-feed.yml", "main", commit=merge_sha, cwd=WINGET)
     if conclusion != "success":
         raise SystemExit(f"feed deploy finished {conclusion}")
     log("feed deploy: success")

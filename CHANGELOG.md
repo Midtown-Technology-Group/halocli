@@ -16,6 +16,9 @@ operator workflows, and major releases are reserved for breaking CLI behavior.
 - **The release script waits out a just-uploaded asset.** Downloads retry a 404
   for up to three minutes, which is what stopped the 1.22.0 release partway.
   `RELEASE.md` now covers running it under a shell with a time limit (#65).
+- **The release script waits for its own feed deployment.** It used to accept the
+  newest `deploy-feed.yml` run, which right after the winget merge is still the
+  previous release's, so the feed check started before the deployment had.
 
 ## 1.22.0 - 2026-11-13
 

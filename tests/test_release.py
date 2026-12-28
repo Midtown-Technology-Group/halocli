@@ -715,13 +715,19 @@ def _manifest(sha: str = _SHA, pc: str = _PC) -> str:
 
 
 def _patch_merge_seams(
-    monkeypatch: pytest.MonkeyPatch, *, feed: Any, conclusion: str = "success"
+    monkeypatch: pytest.MonkeyPatch,
+    *,
+    feed: Any,
+    conclusion: str = "success",
+    merge_sha: str = HEAD,
 ) -> list[list[str]]:
     merged: list[list[str]] = []
 
     def fake_gh(args: list[str], *, cwd: Any = None) -> str:
         if args[:3] == ["pr", "list", "--state"]:
             return json.dumps([{"number": 55, "title": "Update halocli to 1.19.0"}])
+        if args[:2] == ["pr", "view"]:
+            return merge_sha
         merged.append(args)
         return ""
 
@@ -767,6 +773,40 @@ def test_merge_fails_when_the_feed_serves_versions_without_ours(
 def test_merge_fails_when_the_feed_deploy_fails(monkeypatch: pytest.MonkeyPatch) -> None:
     _patch_merge_seams(monkeypatch, feed=["1.19.0"], conclusion="failure")
     with pytest.raises(SystemExit, match="feed deploy finished failure"):
+        rel.merge_winget_and_verify_feed("1.19.0")
+
+
+def test_merge_waits_for_the_deploy_of_its_own_commit(
+    clock: FakeClock, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """1.22.0: the previous release's finished deploy was accepted as this one's."""
+    queries: list[list[str]] = []
+
+    def fake_gh(args: list[str], *, cwd: Any = None) -> str:
+        if args[:2] == ["pr", "list"]:
+            return json.dumps([{"number": 55, "title": "Update halocli to 1.19.0"}])
+        if args[:2] == ["pr", "view"]:
+            return HEAD
+        if args[:2] != ["run", "list"]:
+            return ""
+        queries.append(args)
+        stale = {"databaseId": 1, "status": "completed", "conclusion": "success"}
+        if "--commit" not in args or args[args.index("--commit") + 1] != HEAD:
+            return json.dumps([stale])
+        ours = {"databaseId": 2, "status": "completed", "conclusion": "success"}
+        return json.dumps([] if len(queries) < 3 else [ours])
+
+    monkeypatch.setattr(rel, "WINGET", rel.REPO)
+    monkeypatch.setattr(rel, "gh", fake_gh)
+    monkeypatch.setattr(rel, "feed_versions", lambda **k: ["1.19.0"])
+    rel.merge_winget_and_verify_feed("1.19.0")
+
+    assert len(queries) == 3, "must keep waiting until this merge's own run appears"
+
+
+def test_merge_stops_when_the_merge_commit_is_unreadable(monkeypatch: pytest.MonkeyPatch) -> None:
+    _patch_merge_seams(monkeypatch, feed=["1.19.0"], merge_sha="null")
+    with pytest.raises(SystemExit, match="merge commit is unreadable"):
         rel.merge_winget_and_verify_feed("1.19.0")
 
 
