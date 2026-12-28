@@ -339,3 +339,33 @@ async def test_delete_requires_a_non_empty_item_id() -> None:
 
     assert result["ok"] is False
     assert client.calls == []
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("params", [None, {}, {"ticket_id": " "}, {"ticketid": "123"}])
+async def test_action_delete_requires_ticket_id(params: dict[str, Any] | None) -> None:
+    actions = get_resource("actions")
+
+    result = await delete_resource(ExplodingClient(), actions, 7, params=params, apply=True)
+
+    assert result["ok"] is False
+    assert any("'ticket_id'" in problem for problem in result["errors"])
+
+
+@pytest.mark.asyncio
+async def test_action_delete_sends_ticket_id_as_a_query_parameter() -> None:
+    client = RecordingClient()
+
+    result = await delete_resource(
+        client, get_resource("actions"), 7, params={"ticket_id": "123"}, apply=True
+    )
+
+    assert result["ok"] is True
+    assert client.calls == [
+        {
+            "method": "DELETE",
+            "path": "/Actions/7",
+            "params": {"ticket_id": "123"},
+            "json_body": None,
+        }
+    ]

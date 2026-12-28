@@ -169,13 +169,17 @@ async def delete_resource(
     resource: HaloResource,
     item_id: str | int,
     *,
+    params: Mapping[str, Any] | None = None,
     apply: bool = False,
 ) -> dict[str, Any]:
     """Delete `{collection}/{item_id}`.
 
-    Refuses when `resource.supports_delete` is False and, like `execute_write`, is a
-    dry run unless `apply=True` (`client` may be `None` for dry runs).
+    Refuses when `resource.supports_delete` is False or a query parameter in
+    `resource.required_delete_params` is missing from `params`. Like
+    `execute_write`, it is a dry run unless `apply=True` (`client` may be `None`
+    for dry runs).
     """
+    query = dict(params or {})
     result: dict[str, Any] = {
         "ok": False,
         "apply": apply,
@@ -192,12 +196,22 @@ async def delete_resource(
         return result
     endpoint = f"{resource.endpoint}/{item_id}"
     result["endpoint"] = endpoint
+    if query:
+        result["params"] = query
+    missing = [key for key in resource.required_delete_params if _is_missing(query, key)]
+    if missing:
+        result["errors"] = [
+            f"missing required query parameter '{key}' to delete {resource.name}; "
+            f"pass --param {key}=<value>"
+            for key in missing
+        ]
+        return result
     if not apply:
         result["ok"] = True
         return result
     if client is None:
         raise ValueError("apply=True requires a HaloClient")
-    response = await client.request("DELETE", endpoint)
+    response = await client.request("DELETE", endpoint, params=query or None)
     result["ok"] = True
     result["result"] = normalize_halo_result(response)
     return result

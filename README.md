@@ -396,6 +396,7 @@ halocli tickets create --data payload.json                      # dry-run previe
 halocli tickets create --data payload.json --apply --yes        # executes
 halocli tickets update 123 --data payload.json --apply --yes
 halocli tickets delete 123 --apply --yes
+halocli actions delete 7 --param ticket_id=123 --apply --yes    # Halo requires the ticket id
 ```
 
 Raw write-capable requests require both `--apply` and `--yes`:

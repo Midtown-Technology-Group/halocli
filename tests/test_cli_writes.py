@@ -124,6 +124,24 @@ def test_delete_preview_is_dry_run() -> None:
     assert payload["endpoint"] == "/Tickets/42"
 
 
+def test_actions_delete_refuses_without_ticket_id() -> None:
+    result = runner.invoke(app, ["actions", "delete", "7", "--apply", "--yes"])
+
+    # No profile exists under test, so reaching the client would fail differently.
+    assert result.exit_code == 1
+    assert "--param ticket_id=" in plain(result.output)
+
+
+def test_actions_delete_preview_shows_the_query_parameter() -> None:
+    result = runner.invoke(app, ["actions", "delete", "7", "--param", "ticket_id=123"])
+
+    assert result.exit_code == 0, result.output
+    payload = json.loads(result.output)
+    assert payload["apply"] is False
+    assert payload["endpoint"] == "/Actions/7"
+    assert payload["params"] == {"ticket_id": "123"}
+
+
 def test_read_only_resources_have_no_write_commands() -> None:
     # contracts supports create/update but not delete; a resource with no write
     # metadata at all must expose only list/get.

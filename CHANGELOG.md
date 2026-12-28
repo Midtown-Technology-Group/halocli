@@ -6,6 +6,17 @@ HaloCLI uses semantic-ish versioning while it is young: patch releases are
 small fixes and packaging polish, minor releases may add commands or change
 operator workflows, and major releases are reserved for breaking CLI behavior.
 
+## Unreleased
+
+- **`halocli actions delete` can now succeed.** Halo rejects
+  `DELETE /Actions/{id}` with a 400 unless the request carries a `ticket_id`
+  query parameter, which the command had no way to send. Pass
+  `--param ticket_id=<id>`; leaving it out is refused before any network call.
+  `delete` accepts `--param key=value` on every resource that supports it (#73).
+- **The release script waits out a just-uploaded asset.** Downloads retry a 404
+  for up to three minutes, which is what stopped the 1.22.0 release partway.
+  `RELEASE.md` now covers running it under a shell with a time limit (#65).
+
 ## 1.22.0 - 2026-11-13
 
 - **`halocli monitoring` turns Halo's Backend Service Monitoring tabs into one

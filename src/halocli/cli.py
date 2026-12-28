@@ -1181,6 +1181,14 @@ def _resource_command(resource: HaloResource):
         @resource_app.command("delete")
         def delete_command(
             item_id: str,
+            param: Annotated[
+                list[str] | None,
+                typer.Option(
+                    "--param",
+                    help="Query parameter as key=value (repeatable); "
+                    "`actions delete` requires ticket_id=<id>.",
+                ),
+            ] = None,
             profile: Annotated[str, typer.Option("--profile")] = "default",
             output: Annotated[str, typer.Option("--output", "-o")] = "json",
             apply: Annotated[
@@ -1195,6 +1203,7 @@ def _resource_command(resource: HaloResource):
                 _delete_command(
                     resource=resource,
                     item_id=item_id,
+                    params=_parse_params(param or []),
                     profile=profile,
                     apply=execute,
                 )
@@ -2754,14 +2763,17 @@ async def _delete_command(
     *,
     resource: HaloResource,
     item_id: str,
+    params: dict[str, str],
     profile: str,
     apply: bool,
 ) -> dict:
-    if not apply:
-        return await delete_resource(None, resource, item_id, apply=False)
+    # Validate before loading a profile: a refused delete must not reach the client.
+    preview = await delete_resource(None, resource, item_id, params=params, apply=False)
+    if not apply or not preview["ok"]:
+        return preview
     halo_profile = load_profile(profile)
     async with HaloClient(halo_profile, profile_name=profile) as client:
-        return await delete_resource(client, resource, item_id, apply=True)
+        return await delete_resource(client, resource, item_id, params=params, apply=True)
 
 
 def _mask_sensitive(value: Any) -> Any:

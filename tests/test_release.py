@@ -637,6 +637,53 @@ def test_feed_versions_raises_on_other_http_errors(monkeypatch: pytest.MonkeyPat
         rel.feed_versions()
 
 
+def _downloads(monkeypatch: pytest.MonkeyPatch, codes: list[int]) -> list[str]:
+    """Fail one download per code, then succeed; returns the URLs requested."""
+    import urllib.error
+
+    seen: list[str] = []
+
+    def fake_urlretrieve(url: str, path: Any) -> None:
+        seen.append(url)
+        if codes:
+            raise urllib.error.HTTPError(url, codes.pop(0), "nope", {}, None)  # type: ignore[arg-type]
+
+    monkeypatch.setattr(urllib.request, "urlretrieve", fake_urlretrieve)
+    return seen
+
+
+def test_download_waits_out_a_404_after_upload(
+    clock: FakeClock,
+    capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    """1.22.0: the MSI 404ed seconds after its upload succeeded."""
+    seen = _downloads(monkeypatch, [404, 404])
+    rel.download_asset("https://example.test/a.msi", tmp_path / "a.msi")
+
+    assert len(seen) == 3
+    assert len(clock.sleeps) == 2
+    assert any("not downloadable yet" in line for line in _lines(capsys))
+
+
+def test_download_gives_up_on_a_persistent_404(
+    clock: FakeClock, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    _downloads(monkeypatch, [404] * 100)
+    with pytest.raises(SystemExit, match="HTTP 404"):
+        rel.download_asset("https://example.test/a.msi", tmp_path / "a.msi", timeout_s=20)
+
+
+def test_download_does_not_retry_other_errors(
+    clock: FakeClock, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    seen = _downloads(monkeypatch, [500])
+    with pytest.raises(SystemExit, match="HTTP 500"):
+        rel.download_asset("https://example.test/a.msi", tmp_path / "a.msi")
+    assert len(seen) == 1
+
+
 def test_pipx_install_accepts_the_version_prefix(
     clock: FakeClock, monkeypatch: pytest.MonkeyPatch
 ) -> None:
