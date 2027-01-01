@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+from itertools import product
+
 import pytest
 
 from halocli.errors import HaloCLIError, classify_error, diagnose_permission_failure
@@ -44,6 +46,51 @@ async def test_list_all_clamps_page_size_and_respects_max_records() -> None:
 
     assert rows == [{"id": 1}, {"id": 2}]
     assert calls[0]["page_size"] == 100
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("size", range(1, 6))
+async def test_cursor_matches_distinct_feed_prefixes(size: int) -> None:
+    """Exhaust short descending feeds, independently marking each original row."""
+    ids = range(size, 0, -1)
+    limits = [None, *range(1, size + 2)]
+    for copies, width in product(product((1, 2), repeat=size), range(1, 5)):
+        stream = [{"id": i, "copy": j} for i, count in zip(ids, copies) for j in range(count)]
+        for limit, budget, total in product(limits, (1, 2, None), (size, None)):
+            pages: list[list[dict]] = []
+
+            async def fetch(*, count, older_than_id=None):
+                assert count == width
+                assert budget is None or len(pages) < budget
+                if pages:
+                    assert len(pages[-1]) == width
+                    assert older_than_id == pages[-1][-1]["id"]
+                    assert limit is None or size - older_than_id + 1 < limit
+                else:
+                    assert older_than_id is None
+                eligible = [r for r in stream if older_than_id is None or r["id"] < older_than_id]
+                pages.append(eligible[:count])
+                return {"feed": pages[-1], "record_count": total}
+
+            stats: dict = {}
+            actual = await list_all(
+                fetch,
+                cursor_paging=True,
+                page_size=width,
+                max_records=limit,
+                max_pages=budget,
+                stats=stats,
+            )
+            # The exclusive cursor always exposes the original before any copy.
+            originals = [r for page in pages for r in page if r["copy"] == 0]
+            expected = originals[:limit]
+            full = len(pages[-1]) == width
+            case = (copies, width, limit, budget, total)
+            assert actual == expected, case
+            assert stats["returned"] == len(expected), case
+            assert not full or len(expected) == limit or len(pages) == budget, case
+            truncated = len(expected) < size or (total is None and full)
+            assert stats["truncated"] is truncated, case
 
 
 def test_coerce_batch_response_extracts_named_list() -> None:

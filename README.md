@@ -296,12 +296,15 @@ payload size, not correctness.
 all** — the pageinate trio is ignored (page 2 is page 1 verbatim, `page_size`
 discarded). Its own documented params are `count` (window size) and
 `older_than_id`/`newer_than_id` (position), so `list` (and `sync`) walk
-`count` windows via the cursor instead of looping pages: windows are
-disjoint and boundary-exclusive (proven live), rows are deduped by id, and
-four independent guards — short window, non-advancing cursor, repeated-id
-stall, and the record ceiling — guarantee termination. A `--all` fetch on
-`feeds` genuinely streams the whole feed (~166k rows here) rather than
-re-reading one window forever.
+`count` windows via the cursor. Live checks found disjoint windows that
+exclude the boundary ID. Use `feeds list --all` to walk the whole feed.
+An explicit `--param count=N` sets the window size. Both `count` and
+`--max-records` must be positive for feeds.
+Only the first occurrence of each ID counts toward the record limit, even
+when a window contains repeats. The raw window length determines whether
+the stream has drained. A stalled cursor or repeated window stops the walk
+with `truncated` set. If the record limit drops a distinct row and Halo's
+total is smaller than the number already seen, `total_available` is `null`.
 
 **Labels are resolved automatically.** Halo returns bare foreign keys
 (`status_id: 9`, `priority_id: 4`) and only occasionally denormalises a name,
