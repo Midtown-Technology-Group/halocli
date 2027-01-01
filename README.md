@@ -517,7 +517,10 @@ searches both the resource registry and the vendored HaloPSA OpenAPI spec
 
 `catalog` and MCP's `halo_search` use the [same offline catalog](src/halocli/catalog.py).
 Registry matches come first and include the resource's `endpoint` and nested
-`operations`. OpenAPI matches fill the remaining slots with a `method` and
+`operations`. An exact resource name, alias or endpoint takes priority over
+the numeric `score` when it matches the whole query, ignoring case and outer
+whitespace. For example, `halocli catalog /Feed --limit 1` returns `feeds`.
+OpenAPI matches fill the remaining slots with a `method` and
 `path`. The `write` flag describes a first-class command. For example,
 `reports sql` and `reports clone` both use `POST /Report`, but only the clone
 persists a report. Raw MCP calls still require `apply: true` for every non-GET.

@@ -10,6 +10,26 @@ from halocli import schema
 from halocli.catalog import resource_catalog, search_catalog
 
 
+def test_every_catalog_identifier_finds_its_resource_with_one_slot() -> None:
+    """A copied name, alias or endpoint must survive the smallest result budget."""
+    for entry in resource_catalog():
+        for identifier in (entry["name"], *entry["aliases"], entry["endpoint"]):
+            (hit,) = search_catalog(f"  {identifier.swapcase()}  ", 1)
+            assert hit["name"] == entry["name"], identifier
+
+
+def test_exact_priority_preserves_scores_and_only_applies_to_the_whole_query() -> None:
+    """The mine operation belongs to timesheet-events, even though events is a command."""
+    hits = search_catalog("events", 2)
+    assert [(hit["name"], hit["score"]) for hit in hits] == [
+        ("events", 130),
+        ("timesheet-events", 140),
+    ]
+    (mine,) = search_catalog("events mine", 1)
+    assert mine["name"] == "timesheet-events"
+    assert "mine" in mine["matched_operations"]
+
+
 def test_resource_catalog_distinguishes_collection_and_item_reads() -> None:
     """Expenses has a collection GET even though it has no item route."""
     expenses = next(entry for entry in resource_catalog() if entry["name"] == "expenses")

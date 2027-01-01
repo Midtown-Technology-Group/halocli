@@ -170,9 +170,10 @@ def _score_resource(resource: HaloResource, terms: list[tuple[str, str]]) -> int
 
 def _search_registry(query: str, limit: int) -> list[dict[str, Any]]:
     # Keep both spellings. Only some fields accept a trailing-s stem.
+    normalized = query.strip().lower()
     terms = [
         (term, term[:-1] if term.endswith("s") and len(term) > 3 else term)
-        for term in query.lower().split()
+        for term in normalized.split()
     ]
     if not terms:
         return []
@@ -182,7 +183,16 @@ def _search_registry(query: str, limit: int) -> list[dict[str, Any]]:
         score = _score_resource(resource, terms) + op_points
         if score:
             scored.append((score, resource, matched_ops))
-    scored.sort(key=lambda item: (-item[0], item[1].name))
+
+    def rank(hit: tuple[int, HaloResource, list[str]]) -> tuple[bool, int, str]:
+        # Prefer a complete identifier before applying the limit. Keep the public
+        # score for fuzzy ranking, including multi-term queries like "events mine".
+        score, resource, _ = hit
+        identifiers = (*resource.command_names, resource.endpoint)
+        exact = any(normalized == key.lower() for key in identifiers)
+        return not exact, -score, resource.name
+
+    scored.sort(key=rank)
 
     results = []
     for score, resource, matched_ops in scored[:limit]:
