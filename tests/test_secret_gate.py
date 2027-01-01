@@ -397,13 +397,14 @@ class SecretGateTests(unittest.TestCase):
         self.assertLessEqual(len(expected), 64 * 1024)
 
     def check_scan_error(self, variable, scanner_code, expected):
-        """A scanner failure blocks with its own exit code and redacted output."""
+        """A scanner failure blocks with the mapped gate exit code and redacted output."""
         self.env[variable] = str(scanner_code)
         result = self.run_gate("--base", self.base)
         self.assertEqual(result.returncode, expected, result.stderr)
         self.assertNotIn("sensitive-output", result.stdout + result.stderr)
 
-    # Message findings/auth/errors have the same blocking outcomes as files.
+    # Message findings/auth/errors have the same blocking outcomes as files. One test
+    # per exit code: together they can outlast the per-test timeout on Windows.
     def test_message_scan_exit_1_is_not_clean(self):
         """Scanner exit 1 on a commit message blocks with gate exit 1."""
         self.check_scan_error("GATE_MESSAGE_CODE", 1, 1)
@@ -462,6 +463,7 @@ class SecretGateTests(unittest.TestCase):
         self.assertEqual(result.returncode, 20, result.stderr)
         self.assertNotIn("CLEAN:", result.stdout)
 
+    # One test per exit code, for the same reason as the message scans above.
     def test_file_scan_exit_1_is_not_clean(self):
         """Scanner exit 1 on file content blocks with gate exit 1."""
         self.check_scan_error("GATE_CODE", 1, 1)
