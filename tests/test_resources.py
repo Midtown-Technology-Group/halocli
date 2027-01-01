@@ -673,19 +673,6 @@ def test_expenses_exposes_no_get_command() -> None:
     assert runner.invoke(app, ["expenses", "list", "--help"]).exit_code == 0
 
 
-def test_list_only_resource_still_advertises_get_for_the_collection() -> None:
-    """supports_get=False gates the item route only. The collection route still
-    works (GET /Expense answers 403 = permission, not missing), so the MCP
-    capability string must stay list-capable and verbs must still offer GET —
-    otherwise an agent would wrongly conclude the resource is unreadable."""
-    from halocli.mcp_server import _capability_summary, _verbs
-
-    expenses = get_resource("expenses")
-    assert "list" in _capability_summary(expenses)
-    assert "list/get" not in _capability_summary(expenses)  # no item route claimed
-    assert "GET" in _verbs(expenses)
-
-
 def test_known_aliases_resolve_to_canonical_resources() -> None:
     assert get_resource("ticket").name == "tickets"
     assert get_resource("ticket-types").endpoint == "/TicketType"

@@ -1,7 +1,7 @@
 """Code-mode MCP server for HaloCLI.
 
-Instead of exposing one MCP tool per HaloPSA operation (32 resources x verbs = massive
-context bloat), this server exposes a tiny five-tool catalog:
+The server exposes five tools. Offline resource discovery lives in
+``halocli.catalog``, shared with the CLI.
 
 * ``halo_search``   - discover resources/endpoints (registry + vendored OpenAPI spec)
 * ``halo_execute``  - generic, schema-bounded executor with explicit write guardrails
@@ -22,7 +22,6 @@ from __future__ import annotations
 
 import asyncio
 import json
-import re
 import sys
 from collections.abc import Awaitable
 from dataclasses import dataclass
@@ -31,12 +30,13 @@ from importlib.metadata import version as _package_version
 from pathlib import Path
 from typing import Any, Callable, TextIO
 
+from halocli.catalog import DEFAULT_SEARCH_LIMIT, MAX_SEARCH_LIMIT, resource_catalog, search_catalog
 from halocli.client import HaloClient
 from halocli.config import load_profile
 from halocli.errors import HaloCLIError
 from halocli.mirror import DEFAULT_SYNC_LIMIT  # noqa: F401  (documents the mirror default)
 from halocli.mirror import MirrorMissingError, default_mirror_path, open_existing
-from halocli.resources import RESOURCES, HaloResource, ResourceOperation
+from halocli.resources import RESOURCES
 from halocli.sqlguard import SQLGuardError, validate_select_only
 
 JSONRPC_VERSION = "2.0"
@@ -57,8 +57,6 @@ MAX_RESPONSE_CHARS = 40_000
 # gets its own, much larger allowance so the dump stays complete as the
 # registry grows (180 resources serialized to ~51k chars - past the data cap).
 MAX_CATALOG_CHARS = 262_144
-DEFAULT_SEARCH_LIMIT = 10
-MAX_SEARCH_LIMIT = 50
 # Batch fan-out: a script should collapse many small reads, not download a tenant.
 DEFAULT_BATCH_CONCURRENCY = 5
 MAX_BATCH_CONCURRENCY = 10
@@ -80,15 +78,6 @@ ToolHandler = Callable[
 ]
 
 
-def _load_schema_search() -> Callable[..., Any] | None:
-    """Import the vendored OpenAPI operation search helper if it has landed yet."""
-    try:
-        from halocli.schema import search_operations
-    except ImportError:
-        return None
-    return search_operations
-
-
 def _detect_version() -> str:
     try:
         return _package_version("halocli")
@@ -96,7 +85,6 @@ def _detect_version() -> str:
         return "0.0.0"
 
 
-schema_search_operations: Callable[..., Any] | None = _load_schema_search()
 SERVER_VERSION = _detect_version()
 
 
@@ -133,7 +121,8 @@ _SEARCH_DESCRIPTION = (
     "Arguments:\n"
     "  query (required): free-text terms, case-insensitive. Examples: 'tickets', "
     "'quote', '/Invoice', 'client contacts', 'status_name'.\n"
-    "  limit (optional): maximum results to return; default 10, capped at 50.\n"
+    f"  limit (optional): maximum results to return; default {DEFAULT_SEARCH_LIMIT}, "
+    f"capped at {MAX_SEARCH_LIMIT}.\n"
     "\n"
     "Result shape: {ok, query, count, results: [{name, endpoint, aliases, "
     "capabilities, table_fields, verbs, operations, score, source}], hint}. Each "
@@ -270,7 +259,10 @@ _TOOL_DEFINITIONS: list[dict[str, Any]] = [
                     "default": DEFAULT_SEARCH_LIMIT,
                     "minimum": 1,
                     "maximum": MAX_SEARCH_LIMIT,
-                    "description": "Maximum results to return (default 10, max 50).",
+                    "description": (
+                        f"Maximum results to return (default {DEFAULT_SEARCH_LIMIT}, "
+                        f"max {MAX_SEARCH_LIMIT})."
+                    ),
                 },
             },
             "required": ["query"],
@@ -430,208 +422,6 @@ _TOOL_DEFINITIONS: list[dict[str, Any]] = [
 ]
 
 
-def _capability_summary(resource: HaloResource) -> str:
-    read = "list/get" if resource.supports_get else "list"
-    # Declared operations are first-class commands too. Without this, a resource
-    # whose only write is an operation (reports clone) or an otherwise
-    # read-only resource carrying POST operations (invoices pdf/void) would be
-    # advertised as "writes only via raw", telling an agent a real subcommand
-    # does not exist.
-    op_writes = sorted({op.name for op in resource.operations if op.write})
-    if resource.supports_write:
-        write = []
-        if resource.supports_create:
-            write.append("create")
-        if resource.supports_update:
-            write.append("update")
-        if resource.supports_delete:
-            write.append("delete")
-        write.extend(op_writes)
-        return f"{read} via GET; {'/'.join(write)} via POST/PUT/PATCH/DELETE (apply:true)"
-    if op_writes:
-        return f"{read} via GET; {'/'.join(op_writes)} via POST (apply:true)"
-    return f"{read} via GET; writes only via raw with apply:true"
-
-
-def _verbs(resource: HaloResource) -> list[str]:
-    # GET is always available: every resource exposes `list` (the collection
-    # route). supports_get only gates the *item* route, which _capability_summary
-    # reports as "list/get" vs "list" - an agent reading verbs must still be
-    # allowed to GET the collection (e.g. expenses: GET /Expense works).
-    verbs = ["GET"]
-    if resource.supports_write:
-        verbs.append("POST")
-    if resource.supports_delete:
-        verbs.append("DELETE")
-    # Declared operations may use methods the write metadata does not (reports
-    # clone is a POST on a resource with no create/update endpoints).
-    for op in resource.operations:
-        method = op.method.upper()
-        if method not in verbs:
-            verbs.append(method)
-    return verbs
-
-
-def _operation_entry(operation: ResourceOperation) -> dict[str, Any]:
-    return {
-        "name": operation.name,
-        "method": operation.method,
-        "path": operation.path,
-        "write": operation.write,
-    }
-
-
-def _resource_entry(resource: HaloResource) -> dict[str, Any]:
-    entry: dict[str, Any] = {
-        "name": resource.name,
-        "endpoint": resource.endpoint,
-        "aliases": list(resource.aliases),
-        "table_fields": list(resource.table_fields),
-        "capabilities": _capability_summary(resource),
-        "verbs": _verbs(resource),
-        # Declared nested operations (e.g. invoices 'pdf' -> POST /Invoice/PDF/{id});
-        # empty for resources that have none.
-        "operations": [_operation_entry(op) for op in resource.operations],
-    }
-    if resource.required_delete_params:
-        entry["required_delete_params"] = list(resource.required_delete_params)
-    return entry
-
-
-def _op_specific_segments(resource: HaloResource, operation: ResourceOperation) -> list[str]:
-    """Operation path segments after stripping the resource endpoint's own prefix.
-
-    ``/Invoice/{id}/void`` on the ``invoices`` resource (endpoint ``/Invoice``) yields
-    ``['{id}', 'void']`` so operation scoring reflects op-specific routes instead of
-    re-scoring the endpoint the resource already matched on.
-    """
-    segments = [segment for segment in operation.path.lower().split("/") if segment]
-    base = [segment for segment in resource.endpoint.lower().split("/") if segment]
-    if segments[: len(base)] == base:
-        return segments[len(base) :]
-    return segments
-
-
-def _score_operations(resource: HaloResource, terms: list[str]) -> tuple[int, list[str]]:
-    """Score declared nested operations against the query terms.
-
-    Mirrors the resource-level style: exact match > prefix > substring, with the
-    same trailing-'s' stem handling; path segments and summaries score lower. Returns
-    the points earned plus the names of the operations that matched anything (so
-    callers can surface ``matched_operations`` without changing entry shapes for
-    queries that only hit resource-level terms).
-    """
-    points_total = 0
-    matched: list[str] = []
-    for operation in resource.operations:
-        op_name = operation.name.lower()
-        segments = _op_specific_segments(resource, operation)
-        summary = operation.summary.lower()
-        points = 0
-        for term in terms:
-            stem = term[:-1] if term.endswith("s") and len(term) > 3 else term
-            if op_name == term or op_name == stem:
-                points += 70
-            elif op_name.startswith(term) or (stem != term and op_name.startswith(stem)):
-                points += 50
-            elif term in op_name or stem in op_name:
-                points += 40
-            elif any(term == segment or stem == segment for segment in segments):
-                points += 35
-            elif any(term in segment or stem in segment for segment in segments):
-                points += 25
-            elif term in summary or stem in summary:
-                points += 10
-        if points:
-            points_total += points
-            matched.append(operation.name)
-    return points_total, matched
-
-
-# --------------------------------------------------------------------------------------
-# Discovery: resource registry + vendored OpenAPI operation search
-# --------------------------------------------------------------------------------------
-def _search_registry(query: str, limit: int) -> list[dict[str, Any]]:
-    terms = [term for term in re.split(r"\s+", query.strip().lower()) if term]
-    if not terms:
-        return []
-    scored: list[tuple[int, str, HaloResource, list[str]]] = []
-    for resource in RESOURCES:
-        name = resource.name.lower()
-        endpoint = resource.endpoint.lower()
-        aliases = [alias.lower() for alias in resource.aliases]
-        fields = [field.lower() for field in resource.table_fields]
-        summary = _capability_summary(resource).lower()
-        score = 0
-        for term in terms:
-            stem = term[:-1] if term.endswith("s") and len(term) > 3 else term
-            if name == term:
-                score += 100
-            elif term in name or stem in name:
-                score += 60
-            if term in aliases:
-                score += 80
-            elif any(term in alias or alias in term for alias in aliases):
-                score += 40
-            if term in endpoint or stem in endpoint:
-                score += 30
-            if any(term in field for field in fields):
-                score += 20
-            if term in summary:
-                score += 10
-        op_points, matched_ops = _score_operations(resource, terms)
-        score += op_points
-        if score > 0:
-            scored.append((score, resource.name, resource, matched_ops))
-    scored.sort(key=lambda item: (-item[0], item[1]))
-    results: list[dict[str, Any]] = []
-    for score, _, resource, matched_ops in scored[:limit]:
-        entry = _resource_entry(resource)
-        entry["score"] = score
-        entry["source"] = "registry"
-        if matched_ops:
-            # Present only when operation terms matched, so entry shapes for
-            # resource-level-only queries stay exactly as before.
-            entry["matched_operations"] = matched_ops
-        results.append(entry)
-    return results
-
-
-def _normalize_schema_results(raw: Any) -> list[dict[str, Any]]:
-    if isinstance(raw, dict):
-        for key in ("results", "operations", "matches", "items"):
-            if isinstance(raw.get(key), list):
-                raw = raw[key]
-                break
-        else:
-            raw = [raw]
-    if not isinstance(raw, list):
-        return []
-    items: list[dict[str, Any]] = []
-    for item in raw:
-        if isinstance(item, dict):
-            entry = dict(item)
-            entry.setdefault("source", "openapi")
-            items.append(entry)
-        elif isinstance(item, str):
-            items.append({"operation": item, "source": "openapi"})
-    return items
-
-
-def _search_schema(query: str, limit: int) -> list[dict[str, Any]]:
-    if schema_search_operations is None or limit <= 0:
-        return []
-    try:
-        try:
-            raw = schema_search_operations(query, limit=limit)
-        except TypeError:
-            raw = schema_search_operations(query)
-    except Exception as exc:  # schema module is best-effort discovery
-        print(f"halocli-mcp: schema search failed: {type(exc).__name__}: {exc}", file=sys.stderr)
-        return []
-    return _normalize_schema_results(raw)[:limit]
-
-
 # --------------------------------------------------------------------------------------
 # Tool handlers
 # --------------------------------------------------------------------------------------
@@ -681,21 +471,6 @@ def _failure(exc: BaseException) -> tuple[dict[str, Any], bool]:
     return payload, True
 
 
-def _coerce_limit(raw: Any) -> int:
-    if raw is None:
-        limit = DEFAULT_SEARCH_LIMIT
-    elif isinstance(raw, bool) or not isinstance(raw, (int, float, str)):
-        raise ValueError("'limit' must be an integer between 1 and 50")
-    elif isinstance(raw, (int, float)):
-        limit = int(raw)
-    else:
-        try:
-            limit = int(raw.strip())
-        except ValueError as exc:
-            raise ValueError("'limit' must be an integer between 1 and 50") from exc
-    return max(1, min(limit, MAX_SEARCH_LIMIT))
-
-
 def _normalize_params(raw: Any) -> dict[str, str] | None:
     if raw is None:
         return None
@@ -718,24 +493,18 @@ def _normalize_params(raw: Any) -> dict[str, str] | None:
     return params
 
 
-def search_catalog(query: str, limit: int = DEFAULT_SEARCH_LIMIT) -> list[dict[str, Any]]:
-    """Rank registry + vendored-OpenAPI matches for `query`.
-
-    Public entry point shared by the ``halo_search`` tool and ``halocli search``.
-    ``limit`` is clamped to [1, MAX_SEARCH_LIMIT]; registry matches rank first.
-    """
-    bounded = max(1, min(int(limit), MAX_SEARCH_LIMIT))
-    results = _search_registry(query, bounded)
-    results.extend(_search_schema(query, bounded - len(results)))
-    return results
-
-
 def _tool_halo_search(args: dict[str, Any]) -> tuple[dict[str, Any], bool]:
     query = args.get("query")
     if not isinstance(query, str) or not query.strip():
         return _validation_failure("'query' is required and must be a non-empty string")
     try:
-        limit = _coerce_limit(args.get("limit"))
+        limit = _coerce_int(
+            args.get("limit"),
+            default=DEFAULT_SEARCH_LIMIT,
+            low=1,
+            high=MAX_SEARCH_LIMIT,
+            name="limit",
+        )
     except ValueError as exc:
         return _validation_failure(str(exc))
     results = search_catalog(query, limit)
@@ -755,7 +524,7 @@ def _tool_halo_search(args: dict[str, Any]) -> tuple[dict[str, Any], bool]:
 
 
 def _tool_halo_resources(args: dict[str, Any]) -> tuple[dict[str, Any], bool]:
-    entries = [_resource_entry(resource) for resource in RESOURCES]
+    entries = resource_catalog()
     payload = {
         "ok": True,
         "count": len(entries),
