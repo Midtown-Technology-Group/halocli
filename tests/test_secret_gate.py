@@ -396,14 +396,30 @@ class SecretGateTests(unittest.TestCase):
         self.assertEqual((documents / (head + ".txt")).read_bytes(), expected)
         self.assertLessEqual(len(expected), 64 * 1024)
 
-    def test_message_scan_errors_are_not_clean(self):
-        """Message findings/auth/errors have the same blocking outcomes as files."""
-        for scanner_code, expected in [(1, 1), (3, 3), (2, 4), (128, 4)]:
-            with self.subTest(scanner_code=scanner_code):
-                self.env["GATE_MESSAGE_CODE"] = str(scanner_code)
-                result = self.run_gate("--base", self.base)
-                self.assertEqual(result.returncode, expected, result.stderr)
-                self.assertNotIn("sensitive-output", result.stdout + result.stderr)
+    def check_scan_error(self, variable, scanner_code, expected):
+        """A scanner failure blocks with the mapped gate exit code and redacted output."""
+        self.env[variable] = str(scanner_code)
+        result = self.run_gate("--base", self.base)
+        self.assertEqual(result.returncode, expected, result.stderr)
+        self.assertNotIn("sensitive-output", result.stdout + result.stderr)
+
+    # Message findings/auth/errors have the same blocking outcomes as files. One test
+    # per exit code: together they can outlast the per-test timeout on Windows.
+    def test_message_scan_exit_1_is_not_clean(self):
+        """Scanner exit 1 on a commit message blocks with gate exit 1."""
+        self.check_scan_error("GATE_MESSAGE_CODE", 1, 1)
+
+    def test_message_scan_exit_3_is_not_clean(self):
+        """Scanner exit 3 on a commit message blocks with gate exit 3."""
+        self.check_scan_error("GATE_MESSAGE_CODE", 3, 3)
+
+    def test_message_scan_exit_2_is_not_clean(self):
+        """Scanner exit 2 on a commit message blocks with gate exit 4."""
+        self.check_scan_error("GATE_MESSAGE_CODE", 2, 4)
+
+    def test_message_scan_exit_128_is_not_clean(self):
+        """Scanner exit 128 on a commit message blocks with gate exit 4."""
+        self.check_scan_error("GATE_MESSAGE_CODE", 128, 4)
 
     def test_empty_commit_message_is_supported(self):
         """An empty message has no secret content and must not hide file scanning."""
@@ -447,14 +463,26 @@ class SecretGateTests(unittest.TestCase):
         self.assertEqual(result.returncode, 20, result.stderr)
         self.assertNotIn("CLEAN:", result.stdout)
 
-    def test_auth_scan_errors_and_output_redaction(self):
-        """Prove auth scan errors and output redaction."""
-        for scanner_code, gate_code in ((1, 1), (3, 3), (2, 4), (4, 4), (128, 4)):
-            with self.subTest(scanner_code=scanner_code):
-                self.env["GATE_CODE"] = str(scanner_code)
-                result = self.run_gate("--base", self.base)
-                self.assertEqual(result.returncode, gate_code)
-                self.assertNotIn("sensitive-output", result.stdout + result.stderr)
+    # One test per exit code, for the same reason as the message scans above.
+    def test_file_scan_exit_1_is_not_clean(self):
+        """Scanner exit 1 on file content blocks with gate exit 1."""
+        self.check_scan_error("GATE_CODE", 1, 1)
+
+    def test_file_scan_exit_3_is_not_clean(self):
+        """Scanner exit 3 on file content blocks with gate exit 3."""
+        self.check_scan_error("GATE_CODE", 3, 3)
+
+    def test_file_scan_exit_2_is_not_clean(self):
+        """Scanner exit 2 on file content blocks with gate exit 4."""
+        self.check_scan_error("GATE_CODE", 2, 4)
+
+    def test_file_scan_exit_4_is_not_clean(self):
+        """Scanner exit 4 on file content blocks with gate exit 4."""
+        self.check_scan_error("GATE_CODE", 4, 4)
+
+    def test_file_scan_exit_128_is_not_clean(self):
+        """Scanner exit 128 on file content blocks with gate exit 4."""
+        self.check_scan_error("GATE_CODE", 128, 4)
 
     def test_fail_open_environment_and_dotenv_cannot_bypass(self):
         """Prove fail open environment and dotenv cannot bypass."""
@@ -1557,44 +1585,51 @@ class SecretGateTests(unittest.TestCase):
         self.assertEqual(result.returncode, 1, result.stderr)
         self.assertTrue(self.calls.exists())
 
-    def test_external_common_directory_cannot_admit_a_linked_scanner(self):
+    # One test per layout: together they can outlast the per-test timeout on Windows.
+    def test_external_common_directory_absolute_cannot_admit_a_linked_scanner(self):
+        """Reject a linked scanner: metadata directory, absolute common path."""
+        self.check_external_common_directory("directory", "absolute")
+
+    def test_external_common_directory_relative_cannot_admit_a_linked_scanner(self):
+        """Reject a linked scanner: metadata directory, relative common path."""
+        self.check_external_common_directory("directory", "relative")
+
+    def test_external_common_file_absolute_cannot_admit_a_linked_scanner(self):
+        """Reject a linked scanner: metadata file, absolute common path."""
+        self.check_external_common_directory("file", "absolute")
+
+    def test_external_common_file_relative_cannot_admit_a_linked_scanner(self):
+        """Reject a linked scanner: metadata file, relative common path."""
+        self.check_external_common_directory("file", "relative")
+
+    def check_external_common_directory(self, form, spelling):
         """File and directory Git layouts cannot hide a protected common owner."""
         self.commit("synthetic-secret-marker")
-        for form in ("directory", "file"):
-            for spelling in ("absolute", "relative"):
-                with self.subTest(form=form, spelling=spelling):
-                    linked = self.root / f"external-common-{form}-{spelling}"
-                    self.git("worktree", "add", "--detach", str(linked), "HEAD")
-                    entry = self.repo / ".git/worktrees" / linked.name
-                    (linked / ".git").unlink()
-                    metadata = (
-                        linked / ".git"
-                        if form == "directory"
-                        else self.root / (linked.name + "-metadata")
-                    )
-                    shutil.copytree(entry, metadata)
-                    common = self.repo / ".git"
-                    value = (
-                        str(common) if spelling == "absolute" else os.path.relpath(common, metadata)
-                    )
-                    (metadata / "commondir").write_text(value + "\n")
-                    if form == "file":
-                        (linked / ".git").write_text("gitdir: " + str(metadata) + "\n")
-                    # Git must recognize the fixture as this repository before
-                    # the registration is deliberately redirected.
-                    self.assertEqual(
-                        self.git("-C", str(linked), "rev-parse", "HEAD"),
-                        self.git("rev-parse", "HEAD"),
-                    )
-                    (entry / "gitdir").write_text(
-                        str(self.root / (linked.name + "-missing") / ".git") + "\n"
-                    )
-                    self.scanner_decoy(linked)
-                    self.env["PATH"] = str(linked) + os.pathsep + self.env["PATH"]
-                    self.calls.unlink(missing_ok=True)
-                    result = self.run_gate("--base", self.base)
-                    self.assertEqual(result.returncode, 1, result.stderr)
-                    self.assertTrue(self.calls.exists())
+        linked = self.root / f"external-common-{form}-{spelling}"
+        self.git("worktree", "add", "--detach", str(linked), "HEAD")
+        entry = self.repo / ".git/worktrees" / linked.name
+        (linked / ".git").unlink()
+        metadata = (
+            linked / ".git" if form == "directory" else self.root / (linked.name + "-metadata")
+        )
+        shutil.copytree(entry, metadata)
+        common = self.repo / ".git"
+        value = str(common) if spelling == "absolute" else os.path.relpath(common, metadata)
+        (metadata / "commondir").write_text(value + "\n")
+        if form == "file":
+            (linked / ".git").write_text("gitdir: " + str(metadata) + "\n")
+        # Git must recognize the fixture as this repository before
+        # the registration is deliberately redirected.
+        self.assertEqual(
+            self.git("-C", str(linked), "rev-parse", "HEAD"),
+            self.git("rev-parse", "HEAD"),
+        )
+        (entry / "gitdir").write_text(str(self.root / (linked.name + "-missing") / ".git") + "\n")
+        self.scanner_decoy(linked)
+        self.env["PATH"] = str(linked) + os.pathsep + self.env["PATH"]
+        result = self.run_gate("--base", self.base)
+        self.assertEqual(result.returncode, 1, result.stderr)
+        self.assertTrue(self.calls.exists())
 
     @unittest.skipUnless(os.name == "posix" and os.geteuid() != 0, "POSIX permissions required")
     def test_suppressed_permission_errors_still_exclude_unsearchable_path(self):
