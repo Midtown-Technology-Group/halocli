@@ -253,7 +253,7 @@ two flags.
 
 **Halo's rate limit: 700 API requests per rolling 5 minutes** (Fair Use
 Policy — exceeding it returns `429 Too Many Requests`; native/Halo-internal
-integrations are exempt). HaloCLI already treats429 as retryable with the
+integrations are exempt). HaloCLI treats 429 as retryable with the
 server's `Retry-After` honored, and the default ceilings keep ordinary use
 far under budget — sequential fetches are why a full `--all` walk of even a
 137k-row tenant stays comfortably inside the limit.
@@ -409,6 +409,17 @@ halocli raw POST /Tickets --data payload.json --apply --yes
 before sending. Unknown endpoints and missing required body fields are
 refused; pass `--no-validate` to bypass the check (spec warnings are returned
 as `spec_warnings` either way).
+
+**Check Halo before repeating a write.** A server error (5xx) or a lost
+response can follow a successful change. HaloCLI reports the uncertain
+outcome and stops retrying that request, including multipart uploads. Read
+back the affected record or look for the new record or attachment before
+deciding whether to send it again. In a bulk plan, check the failed item
+and avoid repeating earlier successes.
+
+Ordinary GET requests still retry 500, 502, 503 and 504 within the profile's
+retry budget. The first-attempt 401 refresh and 429 rate-limit handling
+still apply to writes. `reports run` and `reports sql` execute only once.
 
 ## Endpoint Coverage
 

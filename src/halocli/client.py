@@ -17,6 +17,28 @@ from halocli.resources import get_resource
 from halocli.token_cache import KeyringTokenCache, TokenCache
 
 
+_SAFE_READ_METHODS = frozenset({"GET", "HEAD", "OPTIONS"})
+
+# These can happen after Halo has received a write. Connection setup and
+# token acquisition failures do not indicate an uncertain write.
+_AMBIGUOUS_TRANSPORT_ERRORS = (
+    httpx.ReadTimeout,
+    httpx.WriteTimeout,
+    httpx.ReadError,
+    httpx.WriteError,
+    httpx.CloseError,
+    httpx.RemoteProtocolError,
+    httpx.DecodingError,
+)
+
+
+def _warn_uncertain_outcome(error: Exception) -> None:
+    # CLI, bulk and MCP render str(error), not exception notes. Preserve the
+    # original exception type and its request or classified response metadata.
+    detail = str(error) or type(error).__name__
+    error.args = (f"{detail} (request outcome is unknown). Check Halo before retrying.",)
+
+
 def _require_http_url(url: str, what: str) -> str:
     """Validate a config-supplied endpoint before any request (S5144).
 
@@ -76,6 +98,10 @@ class HaloClient:
         ``json_body`` is not sent. File-like payloads in ``files`` are buffered
         into ``bytes`` first, so a retried upload always resends identical bytes.
 
+        Only safe reads retry transient server errors. A write may already
+        have taken effect, even when a gateway returns 504. Explicit 401 and
+        429 rejections retain their bounded retries for all methods.
+
         Response contract for ``status < 300``:
 
         * ``as_bytes=True`` -> the raw ``bytes`` body, never parsed
@@ -95,44 +121,52 @@ class HaloClient:
         url = self._url(path)
         headers = {"Authorization": f"Bearer {token}"}
         body_kwargs = _body_kwargs(json_body, _buffer_files(files), data)
-
-        last_response: httpx.Response | None = None
+        method = method.upper()
         # Only forward timeout when the caller supplied one. Passing None is NOT
         # "use the client default" in httpx: it means connect/read/write/pool
         # all become None, i.e. no timeout at all, which would silently drop the
         # profile-wide timeout from every request that omits the argument.
         timeout_kwargs: dict[str, Any] = {} if timeout is None else {"timeout": timeout}
+        response = await self._send_with_retries(
+            method,
+            url,
+            headers=headers,
+            params=params,
+            **timeout_kwargs,
+            **body_kwargs,
+        )
+        if response.status_code < 300:
+            return response.content if as_bytes else _success_payload(response)
+        error = _response_error(response, endpoint=self._endpoint(path))
+        if method not in _SAFE_READ_METHODS and response.is_server_error:
+            _warn_uncertain_outcome(error)
+        raise error
+
+    async def _send_with_retries(
+        self, method: str, url: str, *, headers: dict[str, str], **kwargs: Any
+    ) -> httpx.Response:
+        assert self._http is not None
+        safe_read = method in _SAFE_READ_METHODS
+        retry_statuses = {429, 500, 502, 503, 504} if safe_read else {429}
         # loop-boundary sanitizer (S6680): the retry count is a config
         # value - coerce and CLAMP it before it bounds any loop
         # (range(clamped + 1) keeps the original attempt semantics)
         retries = max(0, min(int(self.profile.max_retries), 20))
         for attempt in range(retries + 1):
-            response = await self._http.request(
-                method.upper(),
-                url,
-                params=params,
-                headers=headers,
-                # Report execution passes a larger timeout: it waits on a
-                # multi-megabyte result set instead of the profile default.
-                **timeout_kwargs,
-                **body_kwargs,
-            )
-            last_response = response
-            if response.status_code < 300:
-                if as_bytes:
-                    return response.content
-                return _success_payload(response)
+            try:
+                response = await self._http.request(method, url, headers=headers, **kwargs)
+            except _AMBIGUOUS_TRANSPORT_ERRORS as exc:
+                if not safe_read:
+                    _warn_uncertain_outcome(exc)
+                raise
             if response.status_code == 401 and attempt == 0:
                 self._token = None
                 headers["Authorization"] = f"Bearer {await self._access_token()}"
-                continue
-            if response.status_code in {429, 500, 502, 503, 504} and attempt < retries:
+            elif response.status_code in retry_statuses and attempt < retries:
                 await asyncio.sleep(self._retry_wait(response, attempt))
-                continue
-            break
-
-        assert last_response is not None
-        raise _response_error(last_response, endpoint=self._endpoint(path))
+            else:
+                break
+        return response
 
     async def list_resource(self, resource: str, **params: Any) -> Any:
         return await self.request("GET", get_resource(resource).endpoint, params=params)
