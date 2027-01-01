@@ -8,6 +8,9 @@ operator workflows, and major releases are reserved for breaking CLI behavior.
 
 ## Unreleased
 
+- **HaloCLI no longer retries writes after a server error.** A gateway
+  timeout could cause duplicate records or attachments. If the outcome is
+  uncertain, check Halo for the change before retrying.
 - **`halocli actions delete` can now succeed.** Halo rejects
   `DELETE /Actions/{id}` with a 400 unless the request carries a `ticket_id`
   query parameter, which the command had no way to send. Pass
