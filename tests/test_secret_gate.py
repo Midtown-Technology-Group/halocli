@@ -1557,44 +1557,52 @@ class SecretGateTests(unittest.TestCase):
         self.assertEqual(result.returncode, 1, result.stderr)
         self.assertTrue(self.calls.exists())
 
-    def test_external_common_directory_cannot_admit_a_linked_scanner(self):
+    # One test per layout: together they outlast the per-test timeout on Windows.
+    def test_external_common_directory_absolute(self):
+        """A metadata directory with an absolute common path is still protected."""
+        self.check_external_common_directory("directory", "absolute")
+
+    def test_external_common_directory_relative(self):
+        """A metadata directory with a relative common path is still protected."""
+        self.check_external_common_directory("directory", "relative")
+
+    def test_external_common_file_absolute(self):
+        """A metadata file with an absolute common path is still protected."""
+        self.check_external_common_directory("file", "absolute")
+
+    def test_external_common_file_relative(self):
+        """A metadata file with a relative common path is still protected."""
+        self.check_external_common_directory("file", "relative")
+
+    def check_external_common_directory(self, form, spelling):
         """File and directory Git layouts cannot hide a protected common owner."""
         self.commit("synthetic-secret-marker")
-        for form in ("directory", "file"):
-            for spelling in ("absolute", "relative"):
-                with self.subTest(form=form, spelling=spelling):
-                    linked = self.root / f"external-common-{form}-{spelling}"
-                    self.git("worktree", "add", "--detach", str(linked), "HEAD")
-                    entry = self.repo / ".git/worktrees" / linked.name
-                    (linked / ".git").unlink()
-                    metadata = (
-                        linked / ".git"
-                        if form == "directory"
-                        else self.root / (linked.name + "-metadata")
-                    )
-                    shutil.copytree(entry, metadata)
-                    common = self.repo / ".git"
-                    value = (
-                        str(common) if spelling == "absolute" else os.path.relpath(common, metadata)
-                    )
-                    (metadata / "commondir").write_text(value + "\n")
-                    if form == "file":
-                        (linked / ".git").write_text("gitdir: " + str(metadata) + "\n")
-                    # Git must recognize the fixture as this repository before
-                    # the registration is deliberately redirected.
-                    self.assertEqual(
-                        self.git("-C", str(linked), "rev-parse", "HEAD"),
-                        self.git("rev-parse", "HEAD"),
-                    )
-                    (entry / "gitdir").write_text(
-                        str(self.root / (linked.name + "-missing") / ".git") + "\n"
-                    )
-                    self.scanner_decoy(linked)
-                    self.env["PATH"] = str(linked) + os.pathsep + self.env["PATH"]
-                    self.calls.unlink(missing_ok=True)
-                    result = self.run_gate("--base", self.base)
-                    self.assertEqual(result.returncode, 1, result.stderr)
-                    self.assertTrue(self.calls.exists())
+        linked = self.root / f"external-common-{form}-{spelling}"
+        self.git("worktree", "add", "--detach", str(linked), "HEAD")
+        entry = self.repo / ".git/worktrees" / linked.name
+        (linked / ".git").unlink()
+        metadata = (
+            linked / ".git" if form == "directory" else self.root / (linked.name + "-metadata")
+        )
+        shutil.copytree(entry, metadata)
+        common = self.repo / ".git"
+        value = str(common) if spelling == "absolute" else os.path.relpath(common, metadata)
+        (metadata / "commondir").write_text(value + "\n")
+        if form == "file":
+            (linked / ".git").write_text("gitdir: " + str(metadata) + "\n")
+        # Git must recognize the fixture as this repository before
+        # the registration is deliberately redirected.
+        self.assertEqual(
+            self.git("-C", str(linked), "rev-parse", "HEAD"),
+            self.git("rev-parse", "HEAD"),
+        )
+        (entry / "gitdir").write_text(str(self.root / (linked.name + "-missing") / ".git") + "\n")
+        self.scanner_decoy(linked)
+        self.env["PATH"] = str(linked) + os.pathsep + self.env["PATH"]
+        self.calls.unlink(missing_ok=True)
+        result = self.run_gate("--base", self.base)
+        self.assertEqual(result.returncode, 1, result.stderr)
+        self.assertTrue(self.calls.exists())
 
     @unittest.skipUnless(os.name == "posix" and os.geteuid() != 0, "POSIX permissions required")
     def test_suppressed_permission_errors_still_exclude_unsearchable_path(self):
