@@ -1,4 +1,4 @@
-"""Tests for `halocli search` (live tenant search) and the 1.0.0 rename.
+"""Tests for `halocli search` (live tenant search) and `halocli catalog` (offline).
 
 `search` was offline catalog discovery until 1.0.0, when the name moved to
 `catalog` and `search` gained the live `/Search` query. These tests pin the
@@ -10,11 +10,13 @@ from __future__ import annotations
 
 import json
 import re
+import sys
 
 import httpx
 import pytest
 from typer.testing import CliRunner
 
+import halocli
 from halocli import schema
 from halocli.cli import app
 from halocli.resources import get_resource
@@ -231,16 +233,32 @@ def test_search_permission_failure_exits_nonzero_with_diagnostic(
     assert payload["diagnostic"]
 
 
-# ------------------------------------------------------------------ rename
+# ------------------------------------------------------------------ offline catalog
 
 
-def test_catalog_still_answers_offline_discovery() -> None:
-    result = runner.invoke(app, ["catalog", "tickets", "--limit", "3"])
+@pytest.mark.parametrize(
+    ("query", "options", "expected_count"),
+    [("tickets", [], 10), ("ticket", ["--limit", "2"], 2), ("tickets", ["--limit", "3"], 3)],
+)
+def test_catalog_ranks_registry_results_without_mcp(
+    monkeypatch: pytest.MonkeyPatch, query: str, options: list[str], expected_count: int
+) -> None:
+    # Other test modules may already have imported the server during collection.
+    monkeypatch.delattr(halocli, "mcp_server", raising=False)
+    monkeypatch.setitem(sys.modules, "halocli.mcp_server", None)
+    result = runner.invoke(app, ["catalog", query, *options])
 
     assert result.exit_code == 0, result.output
     payload = json.loads(result.output)
     assert payload["ok"] is True
-    assert payload["query"] == "tickets"
-    assert payload["count"] == len(payload["results"])
-    assert payload["count"] <= 3
-    assert any(r.get("name") == "tickets" for r in payload["results"])
+    assert payload["query"] == query
+    assert payload["count"] == len(payload["results"]) == expected_count
+    assert payload["results"][0]["name"] == "tickets"
+    assert payload["results"][0]["source"] == "registry"
+
+
+@pytest.mark.parametrize("limit", ["0", "51"])
+def test_catalog_rejects_out_of_range_limits(limit: str) -> None:
+    result = runner.invoke(app, ["catalog", "tickets", "--limit", limit])
+    assert result.exit_code == 2
+    assert "--limit" in plain(result.output)
