@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 from typing import Any, Callable
+from unittest.mock import AsyncMock
 
 import httpx
 import pytest
@@ -103,20 +104,112 @@ async def test_multipart_upload_reaches_transport_with_files() -> None:
 
 
 @pytest.mark.asyncio
-async def test_multipart_retry_resends_full_body_for_non_seekable_file(monkeypatch) -> None:
-    async def fake_sleep(value: float) -> None:
-        return None
-
-    monkeypatch.setattr("halocli.client.asyncio.sleep", fake_sleep)
-    attempts: list[bytes] = []
+@pytest.mark.parametrize(
+    ("method", "status", "body"),
+    [
+        ("post", 504, {"json_body": [{"name": "example"}]}),
+        ("POST", 504, {"files": {"file": ("notes.txt", b"file-bytes")}}),
+        ("POST", 500, {"data": {"name": "example"}}),
+        ("PUT", 502, {}),
+        ("PATCH", 503, {}),
+        ("DELETE", 504, {}),
+        ("POST", 507, {}),
+    ],
+)
+async def test_accepted_write_is_not_replayed_after_server_error(
+    method, status, body, monkeypatch
+) -> None:
+    sleep = AsyncMock()
+    monkeypatch.setattr("halocli.client.asyncio.sleep", sleep)
+    accepted: list[bytes] = []
 
     def handler(request: httpx.Request) -> httpx.Response:
+        if token := token_if_needed(request):
+            return token
+        # Commit first. A second attempt would silently create a duplicate.
+        accepted.append(request.content)
+        if len(accepted) == 1:
+            return httpx.Response(status, text="gateway error", headers={"Retry-After": "7"})
+        return httpx.Response(201, json={"id": len(accepted)})
+
+    async with client_for(handler) as client:
+        with pytest.raises(HaloCLIError) as caught:
+            await client.request(method, "/Example", **body)
+
+    assert len(accepted) == 1
+    sleep.assert_not_awaited()
+    error = caught.value
+    assert (error.category, error.status_code, error.endpoint) == ("server", status, "/api/Example")
+    assert error.response_body == "gateway error"
+    assert error.retry_after == 7
+    assert "outcome is unknown" in str(error)
+    assert "before retrying" in str(error)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("method", "failure", "uncertain"),
+    [
+        ("POST", httpx.ReadTimeout, True),
+        ("PATCH", httpx.WriteError, True),
+        ("DELETE", httpx.RemoteProtocolError, True),
+        ("POST", httpx.ConnectTimeout, False),
+        ("GET", httpx.ReadTimeout, False),
+    ],
+)
+async def test_transport_failure_keeps_its_type_and_warns_only_for_uncertain_writes(
+    method, failure, uncertain
+) -> None:
+    attempts = 0
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        nonlocal attempts
+        if token := token_if_needed(request):
+            return token
+        attempts += 1
+        raise failure("", request=request)
+
+    async with client_for(handler) as client:
+        with pytest.raises(failure) as caught:
+            await client.raw(method, "/Example")
+    assert attempts == 1
+    assert caught.value.request.method == method
+    assert ("before retrying" in str(caught.value)) is uncertain
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("method", ["get", "HEAD", "OPTIONS"])
+@pytest.mark.parametrize("status", [500, 502, 503, 504])
+async def test_read_still_retries_transient_server_errors(method, status, monkeypatch) -> None:
+    sleep = AsyncMock()
+    monkeypatch.setattr("halocli.client.asyncio.sleep", sleep)
+    responses = iter([httpx.Response(status), httpx.Response(204)])
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        return token_if_needed(request) or next(responses)
+
+    async with client_for(handler) as client:
+        assert await client.raw(method, "/Example/1") is None
+    sleep.assert_awaited_once_with(1)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("status", [401, 429])
+async def test_multipart_retry_resends_full_body_for_non_seekable_file(status, monkeypatch) -> None:
+    sleep = AsyncMock()
+    monkeypatch.setattr("halocli.client.asyncio.sleep", sleep)
+    attempts: list[bytes] = []
+    token_calls = 0
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        nonlocal token_calls
         token = token_if_needed(request)
         if token is not None:
+            token_calls += 1
             return token
         attempts.append(request.content)
         if len(attempts) == 1:
-            return httpx.Response(503, json={"error": "busy"})
+            return httpx.Response(status, headers={"Retry-After": "4"})
         return httpx.Response(201, json={"id": 9})
 
     async with client_for(handler) as client:
@@ -129,6 +222,12 @@ async def test_multipart_retry_resends_full_body_for_non_seekable_file(monkeypat
 
     assert result == {"id": 9}
     assert len(attempts) == 2
+    if status == 401:
+        assert token_calls == 2
+        sleep.assert_not_awaited()
+    else:
+        assert token_calls == 1
+        sleep.assert_awaited_once_with(4)
     # The retried upload must carry the full file, not an exhausted stream.
     assert b"file-bytes" in attempts[0]
     assert b"file-bytes" in attempts[1]
@@ -316,6 +415,7 @@ async def test_binary_error_body_does_not_crash() -> None:
     assert error.category == "validation"
     assert "(400)" in str(error)
     assert "binary body" in str(error)
+    assert "before retrying" not in str(error)
 
 
 @pytest.mark.asyncio

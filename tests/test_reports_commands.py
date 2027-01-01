@@ -422,6 +422,27 @@ def _clone_fixture() -> tuple[dict, dict]:
     return source, created
 
 
+def test_clone_gateway_timeout_warns_before_retrying(monkeypatch: pytest.MonkeyPatch) -> None:
+    source, _ = _clone_fixture()
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path.endswith("/auth/token"):
+            return httpx.Response(200, json={"access_token": "abc", "expires_in": 3600})
+        if request.method == "POST":
+            return httpx.Response(504, headers={"Retry-After": "0"})
+        return httpx.Response(200, json=source)
+
+    calls = _install_mock(monkeypatch, handler)
+    result = runner.invoke(app, ["reports", "clone", "147", "--name", "Copy", "--apply", "--yes"])
+
+    assert result.exit_code == 1
+    payload = json.loads(result.output)
+    assert payload["category"] == "server"
+    assert payload["status_code"] == 504
+    assert "Check Halo before retrying" in payload["error"]
+    assert len([call for call in calls if call["path"] == "/api/Report"]) == 1
+
+
 def test_clone_posts_an_array_and_verifies(monkeypatch: pytest.MonkeyPatch) -> None:
     source, created = _clone_fixture()
     seen: dict[str, Any] = {}
@@ -870,21 +891,25 @@ def test_sql_warns_when_halo_caps_the_result(monkeypatch: pytest.MonkeyPatch) ->
     assert len(payload["items"]) == 5
 
 
-def test_sql_reports_a_transport_failure_as_failure(monkeypatch: pytest.MonkeyPatch) -> None:
+@pytest.mark.parametrize("status", [400, 429, 504])
+def test_sql_reports_a_transport_failure_as_failure(
+    monkeypatch: pytest.MonkeyPatch, status
+) -> None:
     """A 4xx/5xx must exit 1 with the classified error, not a traceback."""
 
     def handler(request: httpx.Request) -> httpx.Response:
         if request.url.path.endswith("/auth/token"):
             return httpx.Response(200, json={"access_token": "abc", "expires_in": 3600})
-        return httpx.Response(400, json={"error": "invalid request"})
+        return httpx.Response(status, headers={"Retry-After": "0"}, json={"error": "failed"})
 
-    _install_mock(monkeypatch, handler)
+    calls = _install_mock(monkeypatch, handler)
     result = runner.invoke(app, ["reports", "sql", "SELECT TOP 1 1 AS x"])
 
     assert result.exit_code == 1, result.output
     payload = json.loads(result.output)
     assert payload["ok"] is False
-    assert payload["status_code"] == 400
+    assert payload["status_code"] == status
+    assert len([call for call in calls if call["path"] == "/api/Report"]) == 1
 
 
 def test_sql_table_output_keeps_columns_for_zero_rows(monkeypatch: pytest.MonkeyPatch) -> None:

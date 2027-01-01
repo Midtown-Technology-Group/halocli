@@ -72,6 +72,130 @@ def test_cursor_stall_without_total_reports_incomplete_json(mock_api):
     assert len(calls) == 2
 
 
+@pytest.mark.parametrize("page_budget", [2, 3])
+def test_cursor_counts_distinct_ids_before_applying_limits(mock_api, page_budget):
+    # The second window overlaps the boundary and repeats a new ID with changed data.
+    windows = {
+        None: [{"id": 5}, {"id": 4}, {"id": 3}],
+        "3": [{"id": 3}, {"id": 2, "note": "first"}, {"id": "2", "note": "repeat"}],
+        "2": [{"id": 1}],
+    }
+
+    def handler(request):
+        rows = windows[request.url.params.get("older_than_id")]
+        return httpx.Response(200, json={"feed": rows, "record_count": 5})
+
+    calls = mock_api(handler)
+    limits = ["--page-size", "3", "--max-records", "5", "--max-pages", str(page_budget)]
+    result = CliRunner().invoke(app, ["feeds", "list", "--no-labels", *limits])
+    assert result.exit_code == 0, result.output
+    payload = json.loads(result.output)
+    expected = [{"id": 5}, {"id": 4}, {"id": 3}, {"id": 2, "note": "first"}]
+    if page_budget == 3:
+        expected.append({"id": 1})
+        assert "truncated" not in payload
+        assert "total_available" not in payload
+    else:
+        assert payload["truncated"] is True
+        assert payload["total_available"] == 5
+    assert payload["items"] == expected
+    assert payload["count"] == len(expected)
+    assert [c.url.params.get("older_than_id") for c in calls] == [None, "3", "2"][:page_budget]
+
+
+def test_feed_sync_stores_distinct_ids_at_the_default_limit(mock_api, tmp_path):
+    from halocli.mirror import DEFAULT_SYNC_LIMIT, load_resource, state_for
+
+    db = tmp_path / "mirror.db"
+    ids = list(range(DEFAULT_SYNC_LIMIT, 0, -1))
+    stream = [ids[0], *ids]  # one repeat in the first window pushes ID 1 into another
+
+    def handler(request):
+        params = request.url.params
+        older = int(params.get("older_than_id", DEFAULT_SYNC_LIMIT + 1))
+        rows = [{"id": i} for i in stream if i < older][: int(params["count"])]
+        return httpx.Response(200, json={"feed": rows, "record_count": len(ids)})
+
+    calls = mock_api(handler)
+    result = CliRunner().invoke(app, ["sync", "-r", "feeds", "--no-labels", "--db", str(db)])
+    assert result.exit_code == 0, result.output
+    summary = json.loads(result.stdout)
+    assert summary["failed"] == 0
+    assert summary["truncated"] == []
+    assert sorted(row["id"] for row in load_resource(db, "feeds")) == sorted(ids)
+    assert state_for(db, "feeds")["truncated"] == 0
+    assert calls[-1].url.params["older_than_id"] == "2"
+
+
+def test_cursor_explicit_count_sets_the_drain_threshold(mock_api):
+    def handler(request):
+        params = request.url.params
+        older = int(params.get("older_than_id", 4))
+        rows = [{"id": i} for i in (3, 2, 1) if i < older]
+        return httpx.Response(200, json={"feed": rows[: int(params["count"])]})
+
+    calls = mock_api(handler)
+    result = CliRunner().invoke(
+        app, ["feeds", "list", "--all", "--param", "count=2", "--no-labels"]
+    )
+    assert result.exit_code == 0, result.output
+    payload = json.loads(result.output)
+    assert [row["id"] for row in payload["items"]] == [3, 2, 1]
+    assert "truncated" not in payload
+    assert [dict(c.url.params) for c in calls] == [
+        {"count": "2"},
+        {"count": "2", "older_than_id": "2"},
+    ]
+
+
+@pytest.mark.parametrize("limit", [["--max-records", "0"], ["--param", "count=-1"]])
+def test_cursor_rejects_nonpositive_limits_before_fetching(mock_api, limit):
+    calls = mock_api(lambda request: httpx.Response(200, json={"feed": [{"id": 1}]}))
+    result = CliRunner().invoke(app, ["feeds", "list", "--no-labels", *limit])
+    assert result.exit_code == 1
+    assert "positive" in json.loads(result.stderr)["error"]
+    assert not calls
+
+
+def test_cursor_discarded_row_outweighs_a_falling_total(mock_api):
+    windows = iter([([5, 4, 3], 5), ([2, 1], 4)])
+
+    def handler(request):
+        ids, total = next(windows)
+        return httpx.Response(200, json={"feed": [{"id": i} for i in ids], "record_count": total})
+
+    calls = mock_api(handler)
+    result = CliRunner().invoke(
+        app, ["feeds", "list", "--page-size", "3", "--max-records", "4", "--no-labels"]
+    )
+    assert result.exit_code == 0, result.output
+    payload = json.loads(result.output)
+    assert [row["id"] for row in payload["items"]] == [5, 4, 3, 2]
+    assert payload["truncated"] is True
+    assert payload["total_available"] is None
+    assert len(calls) == 2
+
+
+@pytest.mark.parametrize("last_total, expected_total", [(4, 4), (1, None)])
+def test_cursor_repeated_window_with_missing_ids_cannot_fill_the_limit(
+    mock_api, last_total, expected_total
+):
+    rows = [{"id": 5}, {"note": "one"}, {"id": None, "note": "two"}]
+    totals = iter([4, last_total])
+    calls = mock_api(
+        lambda request: httpx.Response(200, json={"feed": rows, "record_count": next(totals)})
+    )
+    result = CliRunner().invoke(
+        app, ["feeds", "list", "--page-size", "3", "--max-records", "4", "--no-labels"]
+    )
+    assert result.exit_code == 0, result.output
+    payload = json.loads(result.output)
+    assert payload["items"] == rows
+    assert payload["truncated"] is True
+    assert payload["total_available"] == expected_total
+    assert len(calls) == 2
+
+
 def test_unknown_total_repeated_page_reports_incomplete_json(mock_api):
     calls = mock_api(lambda request: httpx.Response(200, json={"clients": [{"id": 1}, {"id": 2}]}))
     result = CliRunner().invoke(app, ["clients", "list", "--page-size", "2", "--no-labels"])
