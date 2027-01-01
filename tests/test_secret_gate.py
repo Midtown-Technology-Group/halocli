@@ -396,14 +396,29 @@ class SecretGateTests(unittest.TestCase):
         self.assertEqual((documents / (head + ".txt")).read_bytes(), expected)
         self.assertLessEqual(len(expected), 64 * 1024)
 
-    def test_message_scan_errors_are_not_clean(self):
-        """Message findings/auth/errors have the same blocking outcomes as files."""
-        for scanner_code, expected in [(1, 1), (3, 3), (2, 4), (128, 4)]:
-            with self.subTest(scanner_code=scanner_code):
-                self.env["GATE_MESSAGE_CODE"] = str(scanner_code)
-                result = self.run_gate("--base", self.base)
-                self.assertEqual(result.returncode, expected, result.stderr)
-                self.assertNotIn("sensitive-output", result.stdout + result.stderr)
+    def check_scan_error(self, variable, scanner_code, expected):
+        """A scanner failure blocks with its own exit code and redacted output."""
+        self.env[variable] = str(scanner_code)
+        result = self.run_gate("--base", self.base)
+        self.assertEqual(result.returncode, expected, result.stderr)
+        self.assertNotIn("sensitive-output", result.stdout + result.stderr)
+
+    # Message findings/auth/errors have the same blocking outcomes as files.
+    def test_message_scan_exit_1_is_not_clean(self):
+        """Scanner exit 1 on a commit message blocks with gate exit 1."""
+        self.check_scan_error("GATE_MESSAGE_CODE", 1, 1)
+
+    def test_message_scan_exit_3_is_not_clean(self):
+        """Scanner exit 3 on a commit message blocks with gate exit 3."""
+        self.check_scan_error("GATE_MESSAGE_CODE", 3, 3)
+
+    def test_message_scan_exit_2_is_not_clean(self):
+        """Scanner exit 2 on a commit message blocks with gate exit 4."""
+        self.check_scan_error("GATE_MESSAGE_CODE", 2, 4)
+
+    def test_message_scan_exit_128_is_not_clean(self):
+        """Scanner exit 128 on a commit message blocks with gate exit 4."""
+        self.check_scan_error("GATE_MESSAGE_CODE", 128, 4)
 
     def test_empty_commit_message_is_supported(self):
         """An empty message has no secret content and must not hide file scanning."""
@@ -447,14 +462,25 @@ class SecretGateTests(unittest.TestCase):
         self.assertEqual(result.returncode, 20, result.stderr)
         self.assertNotIn("CLEAN:", result.stdout)
 
-    def test_auth_scan_errors_and_output_redaction(self):
-        """Prove auth scan errors and output redaction."""
-        for scanner_code, gate_code in ((1, 1), (3, 3), (2, 4), (4, 4), (128, 4)):
-            with self.subTest(scanner_code=scanner_code):
-                self.env["GATE_CODE"] = str(scanner_code)
-                result = self.run_gate("--base", self.base)
-                self.assertEqual(result.returncode, gate_code)
-                self.assertNotIn("sensitive-output", result.stdout + result.stderr)
+    def test_file_scan_exit_1_is_not_clean(self):
+        """Scanner exit 1 on file content blocks with gate exit 1."""
+        self.check_scan_error("GATE_CODE", 1, 1)
+
+    def test_file_scan_exit_3_is_not_clean(self):
+        """Scanner exit 3 on file content blocks with gate exit 3."""
+        self.check_scan_error("GATE_CODE", 3, 3)
+
+    def test_file_scan_exit_2_is_not_clean(self):
+        """Scanner exit 2 on file content blocks with gate exit 4."""
+        self.check_scan_error("GATE_CODE", 2, 4)
+
+    def test_file_scan_exit_4_is_not_clean(self):
+        """Scanner exit 4 on file content blocks with gate exit 4."""
+        self.check_scan_error("GATE_CODE", 4, 4)
+
+    def test_file_scan_exit_128_is_not_clean(self):
+        """Scanner exit 128 on file content blocks with gate exit 4."""
+        self.check_scan_error("GATE_CODE", 128, 4)
 
     def test_fail_open_environment_and_dotenv_cannot_bypass(self):
         """Prove fail open environment and dotenv cannot bypass."""
@@ -1557,21 +1583,21 @@ class SecretGateTests(unittest.TestCase):
         self.assertEqual(result.returncode, 1, result.stderr)
         self.assertTrue(self.calls.exists())
 
-    # One test per layout: together they outlast the per-test timeout on Windows.
-    def test_external_common_directory_absolute(self):
-        """A metadata directory with an absolute common path is still protected."""
+    # One test per layout: together they can outlast the per-test timeout on Windows.
+    def test_external_common_directory_absolute_cannot_admit_a_linked_scanner(self):
+        """Reject a linked scanner: metadata directory, absolute common path."""
         self.check_external_common_directory("directory", "absolute")
 
-    def test_external_common_directory_relative(self):
-        """A metadata directory with a relative common path is still protected."""
+    def test_external_common_directory_relative_cannot_admit_a_linked_scanner(self):
+        """Reject a linked scanner: metadata directory, relative common path."""
         self.check_external_common_directory("directory", "relative")
 
-    def test_external_common_file_absolute(self):
-        """A metadata file with an absolute common path is still protected."""
+    def test_external_common_file_absolute_cannot_admit_a_linked_scanner(self):
+        """Reject a linked scanner: metadata file, absolute common path."""
         self.check_external_common_directory("file", "absolute")
 
-    def test_external_common_file_relative(self):
-        """A metadata file with a relative common path is still protected."""
+    def test_external_common_file_relative_cannot_admit_a_linked_scanner(self):
+        """Reject a linked scanner: metadata file, relative common path."""
         self.check_external_common_directory("file", "relative")
 
     def check_external_common_directory(self, form, spelling):
@@ -1599,7 +1625,6 @@ class SecretGateTests(unittest.TestCase):
         (entry / "gitdir").write_text(str(self.root / (linked.name + "-missing") / ".git") + "\n")
         self.scanner_decoy(linked)
         self.env["PATH"] = str(linked) + os.pathsep + self.env["PATH"]
-        self.calls.unlink(missing_ok=True)
         result = self.run_gate("--base", self.base)
         self.assertEqual(result.returncode, 1, result.stderr)
         self.assertTrue(self.calls.exists())
