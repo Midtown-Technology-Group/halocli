@@ -182,7 +182,16 @@ def test_halo_search_finds_tickets() -> None:
 
 def test_halo_search_clamps_limit() -> None:
     _, payload = call_tool("halo_search", {"query": "e", "limit": 500})
-    assert payload["count"] <= mcp_server.MAX_SEARCH_LIMIT
+    assert payload["count"] == mcp_server.MAX_SEARCH_LIMIT
+    _, payload = call_tool("halo_search", {"query": "e", "limit": " 0 "})
+    assert payload["count"] == 1
+
+
+def test_halo_search_rejects_boolean_limit() -> None:
+    result, payload = call_tool("halo_search", {"query": "tickets", "limit": True})
+    assert result["isError"] is True
+    assert payload["category"] == "validation"
+    assert payload["error"] == "'limit' must be an integer between 1 and 50"
 
 
 def test_halo_search_requires_query() -> None:
@@ -311,6 +320,19 @@ def test_execute_post_without_apply_refuses_without_client_call(monkeypatch: Any
     assert payload["refused"] is True
     assert payload["category"] == "guardrail"
     assert "apply: true" in payload["hint"]
+    assert fake.calls == []
+
+
+def test_read_only_report_command_does_not_authorize_a_raw_post(monkeypatch: Any) -> None:
+    fake = FakeClient()
+    install_fake(monkeypatch, fake)
+    _, search = call_tool("halo_search", {"query": "_testonly", "limit": 1})
+    report = search["results"][0]
+    sql = next(op for op in report["operations"] if op["name"] == "sql")
+    assert sql["write"] is False
+    result, payload = call_tool("halo_execute", {"method": sql["method"], "path": sql["path"]})
+    assert result["isError"] is True
+    assert payload["refused"] is True
     assert fake.calls == []
 
 

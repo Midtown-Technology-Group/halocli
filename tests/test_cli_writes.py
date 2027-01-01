@@ -1,4 +1,4 @@
-"""Integration tests for the write/preview, search, serve and spec-validated raw commands."""
+"""Integration tests for the write/preview, serve and spec-validated raw commands."""
 
 from __future__ import annotations
 
@@ -22,25 +22,6 @@ _ANSI_RE = re.compile(r"\x1b\[[0-9;]*m")
 
 def plain(output: str) -> str:
     return _ANSI_RE.sub("", output)
-
-
-def test_catalog_returns_ranked_registry_results() -> None:
-    result = runner.invoke(app, ["catalog", "tickets"])
-
-    assert result.exit_code == 0
-    payload = json.loads(result.output)
-    assert payload["ok"] is True
-    assert payload["count"] > 0
-    assert payload["results"][0]["name"] == "tickets"
-    assert payload["results"][0]["source"] == "registry"
-
-
-def test_catalog_limit_is_honored() -> None:
-    result = runner.invoke(app, ["catalog", "ticket", "--limit", "2"])
-
-    assert result.exit_code == 0
-    payload = json.loads(result.output)
-    assert payload["count"] <= 2
 
 
 def test_serve_lists_tools_over_stdio() -> None:

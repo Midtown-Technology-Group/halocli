@@ -17,6 +17,7 @@ import typer
 
 from halocli import __version__
 from halocli.auth import DEFAULT_CALLBACK_PORT, build_login_request, wait_for_callback
+from halocli.catalog import DEFAULT_SEARCH_LIMIT, MAX_SEARCH_LIMIT, search_catalog
 from halocli.client import HaloClient
 from halocli.config import AuthMode, HaloProfile, load_profile, save_profile, update_profile
 from halocli.discovery import DiscoveryStatus, discover_auth
@@ -2055,13 +2056,13 @@ def triage(
 @app.command()
 def catalog(
     query: str,
-    limit: Annotated[int, typer.Option("--limit", min=1, max=50)] = 10,
+    limit: Annotated[
+        int, typer.Option("--limit", min=1, max=MAX_SEARCH_LIMIT)
+    ] = DEFAULT_SEARCH_LIMIT,
     output: Annotated[str, typer.Option("--output", "-o")] = "json",
 ) -> None:
     """Discover Halo resources and OpenAPI operations offline (no tenant calls)."""
-    from halocli import mcp_server
-
-    results = mcp_server.search_catalog(query, limit)
+    results = search_catalog(query, limit)
     render(
         {
             "ok": True,

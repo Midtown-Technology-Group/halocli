@@ -513,7 +513,14 @@ halocli catalog "site" --limit 5
 is now `halocli catalog`. A live-search invocation with more than one term
 fails with this migration hint rather than querying the tenant. `catalog`
 searches both the resource registry and the vendored HaloPSA OpenAPI spec
-(927 paths) offline:
+(927 paths) offline.
+
+`catalog` and MCP's `halo_search` use the [same offline catalog](src/halocli/catalog.py).
+Registry matches come first and include the resource's `endpoint` and nested
+`operations`. OpenAPI matches fill the remaining slots with a `method` and
+`path`. The `write` flag describes a first-class command. For example,
+`reports sql` and `reports clone` both use `POST /Report`, but only the clone
+persists a report. Raw MCP calls still require `apply: true` for every non-GET.
 
 Refresh the vendored spec whenever Halo revs its API:
 

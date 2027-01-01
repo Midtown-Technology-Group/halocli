@@ -18,7 +18,6 @@ from typer.testing import CliRunner
 
 from halocli import schema
 from halocli.cli import REPORT_ROW_CAP, app
-from halocli.mcp_server import _capability_summary, _verbs
 from halocli.resources import get_resource
 
 runner = CliRunner()
@@ -154,16 +153,6 @@ def test_reports_commands_render_in_help() -> None:
     text = plain(result.output)
     for name in ("list", "get", "run", "clone"):
         assert re.search(rf"\b{re.escape(name)}\b", text), name
-
-
-def test_reports_capability_advertises_clone() -> None:
-    """A first-class POST must not be advertised as 'writes only via raw'."""
-    resource = get_resource("reports")
-    summary = _capability_summary(resource)
-    assert "clone" in summary, summary
-    assert "writes only via raw" not in summary, summary
-    assert "GET" in _verbs(resource)
-    assert "POST" in _verbs(resource)
 
 
 # ------------------------------------------------------------------------ run
