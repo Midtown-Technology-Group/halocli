@@ -230,13 +230,18 @@ async def _list_cursor(
     (msp-skills #264/#273) cannot occur here. Overlapping rows at a boundary
     are dropped by the seen-set, never duplicated (their #264 symptom).
     """
-    window = clamp_page_size(page_size)
+    # An explicit --param count sets the wire window and the drain threshold.
+    window = int(params.pop("count", clamp_page_size(page_size)))
+    if window < 1:
+        raise ValueError("Feed count must be positive")
+    if max_records is not None and max_records < 1:
+        raise ValueError("Feed --max-records must be positive")
     rows: list[dict] = []
     record_count: int | None = None
     stopped_at_limit = False
     cursor: int | None = None
     stalled = False
-    seen: set[str] = set()
+    seen: set[str | None] = set()
     page_no = 0
     while True:
         page_no += 1
@@ -249,22 +254,17 @@ async def _list_cursor(
         page = parse_page_result(await fetch(**fetch_params), list_key=list_key)
         if page.record_count is not None:
             record_count = page.record_count
-        if not page.items:
-            break
-        fresh = [item for item in page.items if str(item.get("id")) not in seen]
+        fresh = _fresh_cursor_items(page.items, seen)
+        # Check before slicing or stopping: a stale total must not hide a discarded row.
+        if record_count is not None and len(rows) + len(fresh) > record_count:
+            record_count = None
         if not fresh:
-            stalled = True
-            break  # stall: the server repeated a window (no progress possible)
-        for item in page.items:
-            seen.add(str(item.get("id")))
-        for index, item in enumerate(fresh):
-            rows.append(item)
-            if max_records is not None and len(rows) >= max_records:
-                stopped_at_limit = (
-                    record_count is not None or index < len(fresh) - 1 or len(page.items) >= window
-                )
-                break
-        if stopped_at_limit:
+            stalled = bool(page.items)  # repeats mean no progress, empty means drained
+            break
+        rows.extend(fresh)
+        if max_records is not None and len(rows) >= max_records:
+            stopped_at_limit = len(rows) > max_records or len(page.items) >= window
+            del rows[max_records:]
             break
         if len(page.items) < window:
             break  # drained: last window came back short
@@ -282,6 +282,23 @@ async def _list_cursor(
             or (record_count is not None and len(rows) < record_count)
         )
     return rows
+
+
+def _fresh_cursor_items(items: list[dict], seen: set[str | None]) -> list[dict]:
+    """Keep the first occurrence of each ID, including repeats within a window."""
+    fresh = []
+    window_ids: set[str | None] = set()
+    for item in items:
+        raw = item.get("id")
+        key = str(raw) if raw is not None else None
+        # Preserve ID-less rows together in their first window. They cannot
+        # establish progress if a later window repeats them.
+        if key in seen or (key is not None and key in window_ids):
+            continue
+        window_ids.add(key)
+        fresh.append(item)
+    seen.update(window_ids)
+    return fresh
 
 
 def _min_int_id(items: list[dict]) -> int | None:
